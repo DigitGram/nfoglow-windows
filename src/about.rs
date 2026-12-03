@@ -753,12 +753,13 @@ impl App {
                     let badge = egui::Button::new(RichText::new(env!("CARGO_PKG_VERSION")).color(ui::accent(ui))).fill(ui.visuals().widgets.inactive.weak_bg_fill).corner_radius(10).sense(egui::Sense::hover());
                     ui.add(badge);
                     ui.add_space(18.);
-                    let web = "https://github.com/DigitGram/nfoglow-windows";
+                    let repo = "https://github.com/DigitGram/nfoglow-windows";
+                    let web = "https://digitgram.github.io/nfoglow/"; // one page for Linux and Windows
                     ui::card(ui, |ui| {
                         let links: [(&str, ui::Icon, Option<usize>, Option<String>); 6] = [
                             (word(DETAILS), ui::RIGHT, Some(DETAILS), None),
                             (word(WEBSITE), ui::LINK, None, Some(web.into())),
-                            (word(ISSUE), ui::LINK, None, Some(format!("{web}/issues"))),
+                            (word(ISSUE), ui::LINK, None, Some(format!("{repo}/issues"))),
                             (word(CREDITS), ui::RIGHT, Some(CREDITS), None),
                             (word(LEGAL), ui::RIGHT, Some(LEGAL), None),
                             (word(THANKS), ui::RIGHT, Some(THANKS), None),
