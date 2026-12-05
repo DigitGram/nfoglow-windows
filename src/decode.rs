@@ -9,7 +9,7 @@ use std::path::Path;
 
 pub const NFO_SUFFIXES: [&str; 4] = [".nfo", ".diz", ".ans", ".asc"];
 pub const MAX_MEMBER: u64 = 4 * 1024 * 1024; // largest NFO read; guards against zip bombs and videos dropped by mistake
-pub const MAX_ROWS: usize = 10000; // ANSI cursor moves stop here, so a bad file cannot make millions of lines
+pub const MAX_ROWS: usize = 10000; // ANSI art ends here, so a bad file cannot make millions of lines
 pub const MAX_CELLS: usize = 2_000_000; // ANSI lines end here: a SAUCE width of 65535 times 10000 rows would fill the memory
 
 // the upper halves (bytes 128..255) of the code pages, as Python decodes them
@@ -77,8 +77,11 @@ fn undo_double_encoding(text: &str) -> Option<String> {
     for bytes in [text.chars().map(as_latin1).collect::<Option<Vec<u8>>>(), text.chars().map(as_cp1252).collect()] {
         let Some(bytes) = bytes else { continue };
         let fixed = from_page(&bytes, CP437);
-        if fixed.chars().filter(|&ch| is_art(ch)).count() >= 10 {
-            return Some(fixed); // a few accented letters are not art
+        // a few accented letters are not art, and neither is German text: ß Ä Ö Ü become ▀ ─ ╓ ▄ here, but alone,
+        // while broken art always has runs of blocks or lines
+        let run = fixed.chars().map(|ch| (0x2500..=0x259F).contains(&(ch as u32))).collect::<Vec<_>>();
+        if fixed.chars().filter(|&ch| is_art(ch)).count() >= 10 && run.windows(3).any(|w| w.iter().all(|&b| b)) {
+            return Some(fixed);
         }
     }
     None
@@ -221,7 +224,7 @@ pub fn parse_ansi(text: &str, width: Option<u16>) -> (Vec<String>, Colors) {
     }
     let (mut lines, mut colors) = (Vec::new(), Vec::new());
     let mut left = MAX_CELLS;
-    for y in 0..widths.keys().max().map_or(0, |m| m + 1) {
+    for y in 0..widths.keys().max().map_or(0, |m| m + 1).min(MAX_ROWS) {
         let w = widths.get(&y).copied().unwrap_or(0);
         if w > left {
             break; // 25 times a full 80-column ANSI: only a file made to blow up gets here
@@ -376,6 +379,10 @@ mod tests {
         assert_eq!(parse_ansi("\x1b[38;5;300mA\x1b[38;2;999;0;0mB", None).1[0][1].0, [255, 0, 0]); // colours above 255
         assert_eq!(parse_ansi("A\x1b[5000000BX\x1b[9999999;1HY", None).0.len(), MAX_ROWS); // huge cursor jumps
         assert_eq!(parse_ansi("\x1b[1;999999999HX", None).0, ["", "X"]); // past the right edge: the next line
+        let long: Vec<String> = (0..12000).map(|i| i.to_string()).collect();
+        let lines = parse_ansi(&format!("\x1b[0m{}", long.join("\n")), None).0;
+        assert_eq!((lines.len(), lines.last().unwrap().as_str()), (MAX_ROWS, "9999")); // cut after MAX_ROWS lines
+        assert_eq!(parse_ansi(&format!("\x1b[0m{}x", "\n".repeat(50000)), None).0.len(), MAX_ROWS); // a newline flood
     }
 
     #[test]
@@ -385,6 +392,9 @@ mod tests {
         let (text, label, _w) = decode(broken.as_bytes(), "auto");
         assert!(text.starts_with(&format!("{}░▒▓", "█".repeat(12))) && label == "CP437 ← UTF-8");
         assert_eq!(decode("Café ñandú".as_bytes(), "auto"), ("Café ñandú".into(), "UTF-8", None)); // real accents stay
+        // ß Ä Ö Ü would be ▀ ─ ╓ ▄ in CP437: eleven of them, but never three in a row
+        let german = "Größe: 4,7 GB, Straße der Ärzte, Übersetzung. Grüße, Spaß, Maße, heißt, außerdem, Schließen, Übergabe.";
+        assert_eq!(decode(german.as_bytes(), "auto"), (german.into(), "UTF-8", None));
         // read as Windows-1252: byte 0x9b (¢ in CP437) became ›, which Latin-1 does not have
         let broken = format!("›{}", "Û".repeat(10));
         assert_eq!(decode(broken.as_bytes(), "auto").0, format!("¢{}", "█".repeat(10)));
