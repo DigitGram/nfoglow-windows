@@ -207,8 +207,9 @@ pub fn section_head(ui: &mut Ui, sign: Icon, title: &str, summary: &str, open: b
 /// the button.
 pub fn nav_row(ui: &mut Ui, title: &str, sign: Icon) -> Response {
     let under = ui.painter().add(egui::Shape::Noop); // the hover light goes under the text
-    let inner = egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 12)).show(ui, |ui| {
+    let inner = egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 7)).show(ui, |ui| {
         ui.set_width(ui.available_width());
+        ui.spacing_mut().interact_size.y = 20.; // nine of them fit the About window
         ui.horizontal(|ui| {
             ui.label(RichText::new(title).color(ui.visuals().strong_text_color()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(icon(ui, sign, 12.).weak()));

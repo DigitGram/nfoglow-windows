@@ -9,6 +9,7 @@ use crate::view::hash;
 use crate::{ui, App};
 use eframe::egui::{self, Color32, FontId, Mesh, Painter, Pos2, Rect, RichText, Vec2};
 use std::f32::consts::PI;
+use std::path::Path;
 
 type Rgb = (f32, f32, f32);
 
@@ -614,7 +615,7 @@ pub struct About {
     playing: Option<(usize, f64)>, // a scene and when it began
     last: Option<usize>,
     seen: bool, // the cat joins the credits
-    page: Option<usize>, // a page under the main one (DETAILS, CREDITS, LEGAL, THANKS)
+    page: Option<usize>, // a page under the main one (DETAILS, CREDITS, LEGAL, THANKS, NEWS, TROUBLE)
 }
 
 const DETAILS: usize = 0;
@@ -624,28 +625,88 @@ const THANKS: usize = 3;
 const WEBSITE: usize = 4;
 const ISSUE: usize = 5;
 const DEVELOPER: usize = 6;
+const NEWS: usize = 7;
+const SUPPORT: usize = 8;
+const TROUBLE: usize = 9;
+const COPY: usize = 10;
+const TRANSLATORS: usize = 11;
+
+const REPO: &str = "https://github.com/DigitGram/nfoglow-windows";
+
+/// What's New: the notes of this version, in English only like the release notes. A test checks that they are of the
+/// version in Cargo.toml: write them anew for every release.
+const NOTES: (&str, &str) = ("1.1.5", "The About window has two new pages, What’s New and Troubleshooting, which lists the version details for a bug report. Its Website link now opens the project website, and it also links GitHub Discussions and credits the author of the DOS font.\n\nLong ANSI files are now cut after 10,000 lines, and German UTF-8 NFOs are no longer mistaken for broken ones.");
 
 /// The words of the About window that NfoGlow for Linux takes from libadwaita (so its .po files lack them): Details,
-/// Credits, Legal, Acknowledgements, Website, Report an Issue, Developer.
+/// Credits, Legal, Acknowledgements, Website, Report an Issue, Developer, What's New, Support Questions,
+/// Troubleshooting, Copy, Translated by.
 fn word(which: usize) -> &'static str {
-    const WORDS: [(&str, [&str; 7]); 10] = [
-        ("en", ["Details", "Credits", "Legal", "Acknowledgements", "Website", "Report an Issue", "Developer"]),
-        ("de", ["Details", "Mitwirkende", "Rechtliches", "Danksagungen", "Webseite", "Fehler melden", "Entwickler"]),
-        ("es", ["Detalles", "Créditos", "Legal", "Agradecimientos", "Sitio web", "Informar de un problema", "Desarrollador"]),
-        ("fr", ["Détails", "Crédits", "Mentions légales", "Remerciements", "Site web", "Signaler un problème", "Développeur"]),
-        ("it", ["Dettagli", "Riconoscimenti", "Note legali", "Ringraziamenti", "Sito web", "Segnala un problema", "Sviluppatore"]),
-        ("ja", ["詳細", "クレジット", "法的情報", "謝辞", "ウェブサイト", "問題を報告", "開発者"]),
-        ("pl", ["Szczegóły", "Autorzy", "Informacje prawne", "Podziękowania", "Strona internetowa", "Zgłoś błąd", "Twórca"]),
-        ("pt_BR", ["Detalhes", "Créditos", "Informações legais", "Agradecimentos", "Site", "Relatar um problema", "Desenvolvedor"]),
-        ("uk", ["Подробиці", "Автори", "Правова інформація", "Подяки", "Вебсайт", "Повідомити про проблему", "Розробник"]),
-        ("zh_CN", ["详细信息", "制作人员", "法律信息", "致谢", "网站", "报告问题", "开发者"]),
+    const WORDS: [(&str, [&str; 12]); 10] = [
+        ("en", ["Details", "Credits", "Legal", "Acknowledgements", "Website", "Report an Issue", "Developer", "What’s New", "Support Questions", "Troubleshooting", "Copy", "Translated by"]),
+        ("de", ["Details", "Mitwirkende", "Rechtliches", "Danksagungen", "Webseite", "Fehler melden", "Entwickler", "Neuigkeiten", "Hilfe bei Fragen", "Fehlerbehandlung", "Kopieren", "Übersetzung von"]),
+        ("es", ["Detalles", "Créditos", "Legal", "Agradecimientos", "Sitio web", "Informar de un problema", "Desarrollador", "Novedades", "Preguntas de soporte", "Resolución de problemas", "Copiar", "Traducido por"]),
+        ("fr", ["Détails", "Crédits", "Mentions légales", "Remerciements", "Site web", "Signaler un problème", "Développeur", "Nouveautés", "Questions et assistance", "Dépannage", "Copier", "Traduit par"]),
+        ("it", ["Dettagli", "Riconoscimenti", "Note legali", "Ringraziamenti", "Sito web", "Segnala un problema", "Sviluppatore", "Novità", "Domande di supporto", "Risoluzione dei problemi", "Copia", "Tradotto da"]),
+        ("ja", ["詳細", "クレジット", "法的情報", "謝辞", "ウェブサイト", "問題を報告", "開発者", "新着情報", "サポートへの質問", "トラブルシューティング", "コピー", "翻訳"]),
+        ("pl", ["Szczegóły", "Autorzy", "Informacje prawne", "Podziękowania", "Strona internetowa", "Zgłoś błąd", "Twórca", "Co nowego", "Pytania i pomoc", "Rozwiązywanie problemów", "Skopiuj", "Tłumaczenie"]),
+        ("pt_BR", ["Detalhes", "Créditos", "Informações legais", "Agradecimentos", "Site", "Relatar um problema", "Desenvolvedor", "Novidades", "Perguntas de suporte", "Solução de problemas", "Copiar", "Traduzido por"]),
+        ("uk", ["Подробиці", "Автори", "Правова інформація", "Подяки", "Вебсайт", "Повідомити про проблему", "Розробник", "Що нового", "Питання підтримки", "Усунення неполадок", "Копіювати", "Переклад"]),
+        ("zh_CN", ["详细信息", "制作人员", "法律信息", "致谢", "网站", "报告问题", "开发者", "新增内容", "支持问题", "故障排除", "复制", "翻译"]),
     ];
     let words = WORDS.iter().find(|w| w.0 == crate::i18n::current()).unwrap_or(&WORDS[0]);
     words.1[which]
 }
 
+/// Installed by the setup (it puts an uninstaller beside the program), or the portable program.
+fn how_installed(exe: &Path) -> &'static str {
+    let named = exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("nfoglow.exe"));
+    if named && exe.with_file_name("uninstall.exe").is_file() { "setup" } else { "portable" }
+}
+
+/// The parts that have something in them, with one space between.
+fn words(parts: &[&str]) -> String {
+    parts.iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" ")
+}
+
+/// Windows and its version, from the registry. ProductName there still says "Windows 10" on Windows 11, so the name
+/// follows the build number.
+#[cfg(windows)]
+fn system_name() -> String {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let key = wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+    let read = |value: &str| {
+        let (mut text, mut size) = ([0u16; 64], 128u32); // size in bytes
+        let found = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), wide(value).as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), text.as_mut_ptr().cast(), &mut size) };
+        if found != 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&text).trim_end_matches('\0').to_string()
+    };
+    let build = read("CurrentBuildNumber");
+    let name = if build.parse::<u32>().is_ok_and(|b| b >= 22000) { "Windows 11" } else { "Windows 10" };
+    words(&[name, &read("DisplayVersion"), &format!("(build {build})")])
+}
+
+#[cfg(not(windows))]
+fn system_name() -> String {
+    std::env::consts::OS.to_string() // developing
+}
+
+/// The text of the Troubleshooting page: versions and surroundings, nothing personal (no paths, no file names).
+/// English on purpose: it is meant for a bug report.
+fn debug_info(installed: &str, setting: &str, locale: &str, graphics: &str) -> String {
+    format!(
+        "NfoGlow {} ({installed})\nSystem: {}, {}\nLanguage: {} (setting: {setting}, Windows: {locale})\nGraphics: {graphics}\n",
+        env!("CARGO_PKG_VERSION"),
+        system_name(),
+        std::env::consts::ARCH,
+        crate::i18n::current(),
+    )
+}
+
 /// A page under the main one: a way back and its rows.
-fn about_page(ui: &mut egui::Ui, page: usize, seen: bool, open: &mut Option<usize>) {
+fn about_page(ui: &mut egui::Ui, page: usize, seen: bool, report: &str, open: &mut Option<usize>) {
     ui.horizontal(|ui| {
         if ui::icon_button(ui, ui::BACK, &tr("Back"), false).clicked() {
             *open = None;
@@ -654,28 +715,53 @@ fn about_page(ui: &mut egui::Ui, page: usize, seen: bool, open: &mut Option<usiz
     });
     ui.add_space(12.);
     let stennish = ("Stennish", "https://soundcloud.com/autistgamer1337/sets/chiptunes");
-    let rows: Vec<(String, (&str, &str))> = match page {
-        CREDITS => [(word(DEVELOPER).to_string(), ("DigitGram", "https://github.com/DigitGram")), (tr("Music (CC BY 4.0)"), stennish)]
-            .into_iter()
-            .chain(seen.then(|| (tr("Mascot"), ("Code-Cat", ""))))
-            .collect(),
+    let translators = tr("translator-credits"); // the names a translator put into the .po file, one per line
+    let rows: Vec<(String, Option<&str>, (&str, &str))> = match page {
+        CREDITS => [
+            (word(DEVELOPER).to_string(), None, ("DigitGram", "https://github.com/DigitGram")),
+            (tr("Music (CC BY 4.0)"), None, stennish),
+            (tr("DOS font") + " (CC BY-SA 4.0)", None, ("VileR", "https://int10h.org/oldschool-pc-fonts/")),
+        ]
+        .into_iter()
+        .chain((translators != "translator-credits").then(|| (word(TRANSLATORS).to_string(), None, (translators.as_str(), ""))))
+        .chain(seen.then(|| (tr("Mascot"), None, ("Code-Cat", ""))))
+        .collect(),
+        // the bundled works and their licences (CC asks for the name, the source and the licence)
         LEGAL => vec![
-            ("© 2026 DigitGram".into(), ("GPL-3.0-or-later", "https://www.gnu.org/licenses/gpl-3.0.html")),
-            (tr("DOS font"), ("VileR · CC BY-SA 4.0", "https://int10h.org/oldschool-pc-fonts/")),
-            (tr("Music (CC BY 4.0)"), stennish),
+            ("© 2026 DigitGram".into(), None, ("GPL-3.0-or-later", "https://www.gnu.org/licenses/gpl-3.0.html")),
+            ("PxPlus IBM VGA 8x16".into(), Some("© 2016-2020 VileR"), ("CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/")),
+            ("Chiptunes".into(), Some("© 2020-2021 Stennish"), ("CC BY 4.0", "https://creativecommons.org/licenses/by/4.0/")),
         ],
-        THANKS => vec![(tr("Inspired by"), ("iNFekt", "https://github.com/syndicodefront/infekt")), (tr("Thank you for the music"), stennish)],
+        THANKS => vec![(tr("Inspired by"), None, ("iNFekt", "https://github.com/syndicodefront/infekt")), (tr("Thank you for the music"), None, stennish)],
+        NEWS => {
+            ui.label(RichText::new(NOTES.0).strong());
+            ui.add_space(6.);
+            ui.add(egui::Label::new(NOTES.1).wrap());
+            return;
+        }
+        TROUBLE => {
+            ui::card(ui, |ui| {
+                egui::Frame::new().inner_margin(12).show(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(report.trim_end()).monospace().size(12.)).wrap());
+                });
+            });
+            ui.add_space(12.);
+            if ui.button(word(COPY)).clicked() {
+                ui.ctx().copy_text(report.to_string());
+            }
+            return;
+        }
         _ => {
             ui.add(egui::Label::new(tr("A viewer for NFO and ANSI art, the way the scene meant it: crisp block graphics with an optional soft glow, CP437 out of the box, clickable links and a text-only view.")).wrap());
             return;
         }
     };
     ui::card(ui, |ui| {
-        for (i, (title, (name, url))) in rows.iter().enumerate() {
+        for (i, (title, under, (name, url))) in rows.iter().enumerate() {
             if i > 0 {
                 ui::divider(ui);
             }
-            ui::row(ui, title, None, true, |ui| if url.is_empty() { ui.label(*name) } else { ui.hyperlink_to(*name, *url) });
+            ui::row(ui, title, *under, true, |ui| if url.is_empty() { ui.label(*name) } else { ui.hyperlink_to(*name, *url) });
         }
     });
 }
@@ -686,13 +772,21 @@ impl App {
             return;
         }
         let logo = self.logo_texture(ctx);
+        let graphics = self.render.as_ref().map_or_else(
+            || "unknown".to_string(),
+            |r| {
+                let a = r.adapter.get_info();
+                words(&[&a.name, &format!("({:?})", a.backend), &a.driver, &a.driver_info])
+            },
+        );
+        let setting = self.cfg["language"].as_str().unwrap_or("auto").to_string();
         let about = self.about.as_mut().unwrap();
         let ramp_colors = [0, 1, 2].map(|i| {
             let c = crate::core::hex(self.cfg["ramp_colors"][i].as_str().unwrap_or("#888888"));
             (c[0] as f32 / 255., c[1] as f32 / 255., c[2] as f32 / 255.)
         });
         let st = Stage::new(LOGO);
-        let builder = egui::ViewportBuilder::default().with_title(tr("About NfoGlow")).with_inner_size([st.w + 40., 640.]).with_resizable(false).with_icon(crate::window_icon());
+        let builder = egui::ViewportBuilder::default().with_title(tr("About NfoGlow")).with_inner_size([st.w + 40., 700.]).with_resizable(false).with_icon(crate::window_icon());
         let mut close = false;
         ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("about"), builder, |ui, _class| {
             close = ui.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape));
@@ -700,10 +794,17 @@ impl App {
             let now = ui.input(|i| i.time);
             egui::CentralPanel::default().frame(egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(20)).show(ui, |ui| {
                 if let Some(page) = about.page {
-                    about_page(ui, page, about.seen, &mut about.page);
+                    // gathered only while the page is open
+                    let report = if page == TROUBLE {
+                        let exe = std::env::current_exe().unwrap_or_default();
+                        debug_info(how_installed(&exe), &setting, &sys_locale::get_locale().unwrap_or_default(), &graphics)
+                    } else {
+                        String::new()
+                    };
+                    egui::ScrollArea::vertical().id_salt(("about", page)).show(ui, |ui| about_page(ui, page, about.seen, &report, &mut about.page));
                     return;
                 }
-                ui.vertical_centered(|ui| {
+                egui::ScrollArea::vertical().id_salt("about-main").show(ui, |ui| ui.vertical_centered(|ui| {
                     ui.add_space(ABOVE - 20.);
                     let response = ui.add(egui::Image::new((logo.id(), Vec2::splat(LOGO))).sense(egui::Sense::click()));
                     // five quick clicks play one of the scenes, never the same twice in a row
@@ -753,35 +854,56 @@ impl App {
                     let badge = egui::Button::new(RichText::new(env!("CARGO_PKG_VERSION")).color(ui::accent(ui))).fill(ui.visuals().widgets.inactive.weak_bg_fill).corner_radius(10).sense(egui::Sense::hover());
                     ui.add(badge);
                     ui.add_space(18.);
-                    let repo = "https://github.com/DigitGram/nfoglow-windows";
                     let web = "https://digitgram.github.io/nfoglow/"; // one page for Linux and Windows
-                    ui::card(ui, |ui| {
-                        let links: [(&str, ui::Icon, Option<usize>, Option<String>); 6] = [
-                            (word(DETAILS), ui::RIGHT, Some(DETAILS), None),
-                            (word(WEBSITE), ui::LINK, None, Some(web.into())),
-                            (word(ISSUE), ui::LINK, None, Some(format!("{repo}/issues"))),
-                            (word(CREDITS), ui::RIGHT, Some(CREDITS), None),
-                            (word(LEGAL), ui::RIGHT, Some(LEGAL), None),
-                            (word(THANKS), ui::RIGHT, Some(THANKS), None),
-                        ];
-                        for (i, (title, sign, page, url)) in links.into_iter().enumerate() {
-                            if i > 0 {
-                                ui::divider(ui);
-                            }
-                            if ui::nav_row(ui, title, sign).clicked() {
-                                match (page, url) {
-                                    (Some(page), _) => about.page = Some(page),
-                                    (_, Some(url)) => ui.ctx().open_url(egui::OpenUrl::new_tab(url)),
-                                    _ => {}
+                    // two cards, as in the About dialog of GNOME: about the program, about the people
+                    let first: &[(usize, Option<&str>)] = &[(NEWS, None), (DETAILS, None), (WEBSITE, Some(web)), (SUPPORT, Some("/discussions")), (ISSUE, Some("/issues")), (TROUBLE, None)];
+                    let second: &[(usize, Option<&str>)] = &[(CREDITS, None), (LEGAL, None), (THANKS, None)];
+                    for links in [first, second] {
+                        ui::card(ui, |ui| {
+                            for (i, (which, url)) in links.iter().enumerate() {
+                                if i > 0 {
+                                    ui::divider(ui);
+                                }
+                                if ui::nav_row(ui, word(*which), if url.is_some() { ui::LINK } else { ui::RIGHT }).clicked() {
+                                    match url {
+                                        Some(path) if path.starts_with('/') => ui.ctx().open_url(egui::OpenUrl::new_tab(format!("{REPO}{path}"))),
+                                        Some(url) => ui.ctx().open_url(egui::OpenUrl::new_tab(*url)),
+                                        None => about.page = Some(*which),
+                                    }
                                 }
                             }
-                        }
-                    });
-                });
+                        });
+                        ui.add_space(10.);
+                    }
+                }));
             });
         });
         if close {
             self.about = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_new_is_about_this_version() {
+        assert_eq!(NOTES.0, env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn the_report_names_the_installation_and_no_path() {
+        let dir = std::env::temp_dir().join(format!("nfoglow-about-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("nfoglow.exe");
+        assert_eq!(how_installed(&exe), "portable");
+        std::fs::write(dir.join("uninstall.exe"), "").unwrap();
+        assert_eq!((how_installed(&exe), how_installed(&dir.join("NfoGlow-Portable-1.2.0.exe"))), ("setup", "portable"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        let report = debug_info("setup", "auto", "de-DE", "a card (Dx12)");
+        assert!(report.starts_with(&format!("NfoGlow {} (setup)\n", env!("CARGO_PKG_VERSION"))) && report.contains("Graphics: a card (Dx12)\n"));
+        assert_eq!(words(&["Windows 10", "", "(build 18363)"]), "Windows 10 (build 18363)");
     }
 }
