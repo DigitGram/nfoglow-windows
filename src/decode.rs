@@ -127,6 +127,7 @@ pub fn parse_ansi(text: &str, width: Option<u16>) -> (Vec<String>, Colors) {
     let mut grid: HashMap<(usize, usize), (char, Rgb, Rgb)> = HashMap::new();
     let (mut r, mut c, mut saved) = (0usize, 0usize, (0usize, 0usize));
     let (mut fg, mut bg, mut bold, mut blink, mut inverse) = (Ink::Vga(7), Ink::Vga(0), false, false, false);
+    let mut cut = false; // something was written below the last row
     let chars: Vec<char> = text.chars().collect();
     let mut i = 0;
     while i < chars.len() {
@@ -139,15 +140,19 @@ pub fn parse_ansi(text: &str, width: Option<u16>) -> (Vec<String>, Colors) {
         }
         if !(ch == '\x1b' && chars.get(i) == Some(&'[') && chars.get(end).is_some_and(char::is_ascii_alphabetic)) {
             match ch {
-                '\n' => (r, c) = (r + 1, 0),
+                '\n' => (r, c) = (r.saturating_add(1), 0), // not held at the last row: what lies below MAX_ROWS is cut
                 '\r' => c = 0,
                 '\t' => c = (width - 1).min((c / 8 + 1) * 8),
                 _ if ch >= ' ' => {
                     if c >= width {
-                        (r, c) = (r + 1, 0);
+                        (r, c) = (r.saturating_add(1), 0);
                     }
-                    let (f, b) = (fg.rgb(bold), bg.rgb(blink));
-                    grid.insert((r, c), if inverse { (ch, b, f) } else { (ch, f, b) });
+                    if r < MAX_ROWS {
+                        let (f, b) = (fg.rgb(bold), bg.rgb(blink));
+                        grid.insert((r, c), if inverse { (ch, b, f) } else { (ch, f, b) });
+                    } else {
+                        cut = true; // not kept: a 4 MB file would hold hundreds of MB of cells nobody sees
+                    }
                     c += 1;
                 }
                 _ => {}
@@ -205,11 +210,11 @@ pub fn parse_ansi(text: &str, width: Option<u16>) -> (Vec<String>, Colors) {
                 }
             }
             'A' => r = r.saturating_sub(n),
-            'B' => r = (r + n).min(MAX_ROWS - 1),
+            'B' => r = r.saturating_add(n),
             'C' => c = (width - 1).min(c + n),
             'D' => c = c.saturating_sub(n),
             'H' | 'f' => {
-                r = args.first().map_or(0, |a| a.saturating_sub(1).min(MAX_ROWS - 1));
+                r = args.first().map_or(0, |a| a.saturating_sub(1));
                 c = args.get(1).map_or(0, |a| a.saturating_sub(1));
             }
             's' => saved = (r, c),
@@ -224,7 +229,7 @@ pub fn parse_ansi(text: &str, width: Option<u16>) -> (Vec<String>, Colors) {
     }
     let (mut lines, mut colors) = (Vec::new(), Vec::new());
     let mut left = MAX_CELLS;
-    for y in 0..widths.keys().max().map_or(0, |m| m + 1).min(MAX_ROWS) {
+    for y in 0..if cut { MAX_ROWS } else { widths.keys().max().map_or(0, |m| m + 1) } {
         let w = widths.get(&y).copied().unwrap_or(0);
         if w > left {
             break; // 25 times a full 80-column ANSI: only a file made to blow up gets here
@@ -382,6 +387,8 @@ mod tests {
         let long: Vec<String> = (0..12000).map(|i| i.to_string()).collect();
         let lines = parse_ansi(&format!("\x1b[0m{}", long.join("\n")), None).0;
         assert_eq!((lines.len(), lines.last().unwrap().as_str()), (MAX_ROWS, "9999")); // cut after MAX_ROWS lines
+        let lines = parse_ansi("a\x1b[20000;1Hb\x1b[A\x1b[20000Bc", None).0; // cursor jumps past the end are cut too
+        assert_eq!((lines.len(), lines.last().unwrap().as_str()), (MAX_ROWS, ""));
         assert_eq!(parse_ansi(&format!("\x1b[0m{}x", "\n".repeat(50000)), None).0.len(), MAX_ROWS); // a newline flood
     }
 
