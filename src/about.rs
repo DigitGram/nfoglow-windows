@@ -635,7 +635,7 @@ const REPO: &str = "https://github.com/DigitGram/nfoglow-windows";
 
 /// What's New: the notes of this version, in English only like the release notes. A test checks that they are of the
 /// version in Cargo.toml: write them anew for every release.
-const NOTES: (&str, &str) = ("1.1.5", "The About window has two new pages, What’s New and Troubleshooting, which lists the version details for a bug report. Its Website link now opens the project website, and it also links GitHub Discussions and credits the author of the DOS font.\n\nLong ANSI files are now cut after 10,000 lines, and German UTF-8 NFOs are no longer mistaken for broken ones.");
+const NOTES: (&str, &str) = ("1.2.0", "The About window has two new pages, What’s New and Troubleshooting, which lists the version details for a bug report. Its Website link now opens the project website, and it also links GitHub Discussions and credits the author of the DOS font.\n\nLong ANSI files are now cut after 10,000 lines, and German UTF-8 NFOs are no longer mistaken for broken ones.");
 
 /// The words of the About window that NfoGlow for Linux takes from libadwaita (so its .po files lack them): Details,
 /// Credits, Legal, Acknowledgements, Website, Report an Issue, Developer, What's New, Support Questions,
