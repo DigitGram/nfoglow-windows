@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 const BASE_PX: f32 = 16.; // font size at 100 % zoom: the DOS font then has its 8 x 16 pixels
 const SIDEBAR: f32 = 320.; // as wide as the sidebar of NfoGlow for Linux at most: the style names fit a third of it
 const BROWSE_SUFFIXES: [&str; 5] = [".nfo", ".diz", ".ans", ".asc", ".srr"]; // what the arrow keys step through in a folder
+const WHEEL_POINTS: f32 = 40.; // this many points of a touchpad count as one notch of the mouse wheel
 const EDGE: f32 = 32.; // points inside the view's edge where dragging a selection already scrolls
 const THEMES: [(&str, &str); 8] = [("light", "Light"), ("dark", "Dark"), ("bw", "Black & White"), ("amber", "Amber"),
     ("terminal", "Terminal"), ("paper", "Paper"), ("c64", "C64"), ("custom", "Custom")];
@@ -118,6 +119,7 @@ struct App {
     last_change: (String, f64),
     shortcuts: bool, // the keyboard shortcuts window is open
     ask_name: Option<&'static str>, // an export would have replaced an NFO: ask for another name (the suffix)
+    wheel_rest: f32, // Ctrl and the wheel: what does not make a whole zoom step yet
     east_asian: Option<&'static str>, // the font that is loaded for the NFO's Chinese, Japanese or Korean text
     new_fonts: bool, // it changed: the images made of the text are to be made again
     stamp: Option<(Option<std::time::SystemTime>, u64)>, // when the open file was written and how big it was
@@ -741,8 +743,16 @@ impl App {
                     }
                     None => self.toast(ctx, tr("The clipboard holds no NfoGlow look code"), 2.),
                 },
-                // Ctrl and the wheel: one zoom step per notch
-                egui::Event::MouseWheel { delta, modifiers, .. } if modifiers.command && delta.y != 0. => self.zoom_step(if delta.y > 0. { 1 } else { -1 }),
+                // Ctrl and the wheel: one zoom step per notch. A touchpad sends many small moves, a fine wheel parts of one
+                egui::Event::MouseWheel { unit, delta, modifiers, .. } if modifiers.command => {
+                    self.wheel_rest += if unit == egui::MouseWheelUnit::Point { delta.y / WHEEL_POINTS } else { delta.y };
+                    let steps = self.wheel_rest.trunc();
+                    self.wheel_rest -= steps;
+                    for _ in 0..steps.abs() as u32 {
+                        self.zoom_step(steps.signum() as i64);
+                    }
+                }
+                egui::Event::MouseWheel { .. } => self.wheel_rest = 0.,
                 _ => {}
             }
         }
@@ -1617,6 +1627,7 @@ fn main() -> eframe::Result {
                 last_change: (String::new(), -9.),
                 shortcuts: false,
                 ask_name: None,
+                wheel_rest: 0.,
                 east_asian: None,
                 new_fonts: false,
                 stamp: None,
