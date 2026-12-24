@@ -24,6 +24,22 @@ fn word(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '_'
 }
 
+/// The length of a web or e-mail address without the punctuation after it; a ")" that closes a "(" of the address stays.
+fn address(found: &[char]) -> usize {
+    let count = |c: char| found.iter().filter(|f| **f == c).count();
+    let (mut end, mut over) = (found.len(), count(')').saturating_sub(count('(')));
+    while end > 0 && ".,;:!?)]}".contains(found[end - 1]) {
+        if found[end - 1] == ')' {
+            if over == 0 {
+                break;
+            }
+            over -= 1;
+        }
+        end -= 1;
+    }
+    end
+}
+
 /// Web and e-mail addresses of a line as (start, end, target). An address starts only at the start of a word, else
 /// one long line takes the square of its length.
 fn links(line: &[char]) -> Vec<(usize, usize, String)> {
@@ -41,10 +57,11 @@ fn links(line: &[char]) -> Vec<(usize, usize, String)> {
         if let Some(prefix) = ["http://", "https://", "www."].iter().find(|p| starts(i, p)) {
             // old NFOs shout: WWW.GROUP.COM
             let mut k = i + prefix.len();
-            while line.get(k).is_some_and(|c| !c.is_whitespace() && !"<>\"'".contains(*c)) {
-                k += 1;
-            }
-            if k > i + prefix.len() {
+            if line.get(k).is_some_and(|c| word(*c) || *c == '[') {
+                // no address holds the frame or the blocks drawn right beside it
+                while line.get(k).is_some_and(|c| !c.is_whitespace() && !matches!(c, '<' | '>' | '"' | '\'' | '\u{2500}'..='\u{25ff}' | '∙' | '·')) {
+                    k += 1;
+                }
                 end = k;
             }
         }
@@ -69,10 +86,7 @@ fn links(line: &[char]) -> Vec<(usize, usize, String)> {
             i += 1;
             continue;
         }
-        let mut stop = end;
-        while stop > i && ".,;:!?)]}".contains(line[stop - 1]) {
-            stop -= 1;
-        }
+        let stop = i + address(&line[i..end]);
         let url: String = line[i..stop].iter().collect();
         let web = ["http://", "https://", "www."].iter().any(|p| url.to_lowercase().starts_with(p));
         out.push((i, stop, if web { url } else { format!("mailto:{url}") }));
@@ -203,6 +217,10 @@ mod tests {
         let p = page("WWW.GROUP.COM or HTTP://GROUP.COM"); // old NFOs write them in capitals
         assert_eq!((p.link_at(0, 0), p.link_at(0, 20)), (Some("WWW.GROUP.COM"), Some("HTTP://GROUP.COM")));
         assert_eq!(page("see (https://x.org/a?b=1). a@b a@b.").links[0], [(5, 24, "https://x.org/a?b=1".to_string())]);
+        // the frame beside an address, a bracket that belongs to it, and what is no address
+        assert_eq!(page("║www.group.com║ x·http://x.org/a·").links[0], [(1, 14, "www.group.com".into()), (18, 32, "http://x.org/a".into())]);
+        assert_eq!(page("(see http://x.org/Foo_(bar)).").link_at(0, 26), Some("http://x.org/Foo_(bar)"));
+        assert!(page("www... http://\" www.").links[0].is_empty());
         let start = std::time::Instant::now();
         page(&"a".repeat(200_000)); // one long line: the search for addresses once took the square of its length
         assert!(start.elapsed().as_secs() < 5);
