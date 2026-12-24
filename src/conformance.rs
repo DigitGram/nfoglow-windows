@@ -155,7 +155,7 @@ fn run_core(r: &mut Report, c: &Case) {
             let ch = choices_of(a.first().unwrap_or(&Value::Null));
             let ch_ref: Vec<(&str, Vec<&str>)> = ch.iter().map(|(k, l)| (k.as_str(), l.iter().map(String::as_str).collect())).collect();
             let ch_slices: Vec<(&str, &[&str])> = ch_ref.iter().map(|(k, l)| (*k, l.as_slice())).collect();
-            let got = Value::Object(core::load_settings_from(Path::new("/nonexistent/settings.json"), &ch_slices));
+            let got = Value::Object(core::load_settings_from(Path::new("/nonexistent/settings.json"), &ch_slices, false));
             let mut want = plain(&c.ok);
             want["font"] = json!(core::FONT); // the standard font of Windows differs on purpose
             r.check("core.defaults", same(&want, &got), || {

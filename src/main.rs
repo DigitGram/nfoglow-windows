@@ -1475,7 +1475,7 @@ fn main() -> eframe::Result {
     if let [flag, from, to] = &args[..] {
         if flag == "--export" {
             // an NFO as a PNG or PDF without a window, in the look of the settings
-            let cfg = core::load_settings(&choices);
+            let cfg = core::load_settings(&choices, false);
             let ctx = egui::Context::default();
             set_fonts(&ctx, cfg["font"].as_str().unwrap_or(core::FONT));
             let _ = ctx.run_ui(Default::default(), |_| {}); // the fonts are there after the first frame
@@ -1494,7 +1494,7 @@ fn main() -> eframe::Result {
         }
     }
     let first_start = !core::config_path().exists();
-    let cfg = core::load_settings(&choices);
+    let cfg = core::load_settings(&choices, true);
     i18n::set_language(cfg["language"].as_str().unwrap());
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([860., 640.]).with_min_inner_size([420., 300.]).with_app_id("nfoglow").with_icon(window_icon()),

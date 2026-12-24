@@ -92,19 +92,27 @@ fn allowed(choices: Choices, k: &str, v: &Value) -> bool {
     choices.iter().find(|(key, _)| *key == k).is_none_or(|(_, list)| v.as_str().is_some_and(|s| list.contains(&s)))
 }
 
-pub fn load_settings(choices: Choices) -> Cfg {
-    load_settings_from(&config_path(), choices)
+/// set_aside: rename a file that cannot be read at all, or the next save would lose every setting in it.
+pub fn load_settings(choices: Choices, set_aside: bool) -> Cfg {
+    load_settings_from(&config_path(), choices, set_aside)
 }
 
 /// A value of the wrong kind or not among the choices goes back to its default: a hand-edited file or another
 /// version's option must not stop the start.
-pub fn load_settings_from(path: &Path, choices: Choices) -> Cfg {
+pub fn load_settings_from(path: &Path, choices: Choices, set_aside: bool) -> Cfg {
     let d = defaults();
     let mut cfg = d.clone();
     // a file saved by Notepad or PowerShell 5 may start with a byte order mark, which serde_json refuses: without
     // stripping it all settings would go back to their defaults, and the next save would overwrite the user's file
-    let saved = std::fs::read(path).ok().and_then(|data| serde_json::from_slice(data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&data[..])).ok());
-    let Some(Value::Object(saved)) = saved else { return cfg };
+    let Ok(data) = std::fs::read(path) else { return cfg };
+    let Ok(Value::Object(saved)) = serde_json::from_slice(data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&data[..])) else {
+        if set_aside {
+            // a typo in a hand-edited file: settings.json.bad1, .bad2 and so on
+            let bad = (1..).map(|n| path.with_extension(format!("json.bad{n}"))).find(|p| !p.exists()).unwrap();
+            let _ = std::fs::rename(path, bad);
+        }
+        return cfg;
+    };
     for (k, v) in saved {
         if d.get(&k).is_some_and(|dv| kind(dv) == kind(&v)) && allowed(choices, &k, &v) {
             cfg.insert(k, v);
@@ -448,27 +456,35 @@ mod tests {
             let mut file = saved.as_object().unwrap().clone();
             file.insert("zoom".into(), json!(90));
             std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
-            let cfg = load_settings_from(&path, &[]);
+            let cfg = load_settings_from(&path, &[], true);
             assert!(cfg["ramp_colors"] == d["ramp_colors"] && cfg["custom"] == d["custom"], "{saved}");
             assert_eq!(cfg["zoom"], 90); // the rest of the file still counts
         }
         std::fs::write(&path, r##"{"ramp_colors": ["#000000", "#111111", "#222222"]}"##).unwrap();
-        assert_eq!(load_settings_from(&path, &[])["ramp_colors"][0], "#000000"); // a good file is left alone
+        assert_eq!(load_settings_from(&path, &[], true)["ramp_colors"][0], "#000000"); // a good file is left alone
         std::fs::write(&path, r#"{"recent": [1, "/a.nfo"], "encoding": "ebcdic", "glow_mode": "x", "wobble_amount": "x",
             "theme": "amber", "volume": 5000, "zoom": 1.5, "soft": 1}"#).unwrap();
         let choices = [LOOK_CHOICES, &[("encoding", ENCODINGS)]].concat();
-        let cfg = load_settings_from(&path, &choices); // values no list knows: back to the defaults, the good ones stay
+        let cfg = load_settings_from(&path, &choices, true); // values no list knows: back to the defaults, the good ones stay
         assert_eq!(json!([cfg["recent"], cfg["encoding"], cfg["glow_mode"], cfg["wobble_amount"], cfg["theme"], cfg["volume"], cfg["zoom"], cfg["soft"]]),
             json!([["/a.nfo"], "auto", "halo", "mid", "amber", 100, 100, true]));
         std::fs::write(&path, r#"{"zoom": 2000}"#).unwrap();
-        assert_eq!(load_settings_from(&path, &[])["zoom"], 250); // hand-edited: back into the range of the buttons
+        assert_eq!(load_settings_from(&path, &[], true)["zoom"], 250); // hand-edited: back into the range of the buttons
         std::fs::write(&path, "\u{feff}{\"theme\": \"amber\", \"zoom\": 120}").unwrap();
-        let cfg = load_settings_from(&path, &choices); // saved with a byte order mark (Notepad, PowerShell 5)
+        let cfg = load_settings_from(&path, &choices, true); // saved with a byte order mark (Notepad, PowerShell 5)
         assert_eq!(json!([cfg["theme"], cfg["zoom"]]), json!(["amber", 120]));
+        // a file that cannot be read is kept under another name, but not when only exporting
+        let bad = |n: u8| path.with_extension(format!("json.bad{n}"));
         std::fs::write(&path, "[1]").unwrap();
-        assert_eq!(load_settings_from(&path, &[]), d);
-        std::fs::remove_file(&path).unwrap();
-        assert_eq!(load_settings_from(&path, &[]), d);
+        assert_eq!(load_settings_from(&path, &[], false), d);
+        assert!(path.exists() && !bad(1).exists());
+        assert_eq!(load_settings_from(&path, &[], true), d);
+        std::fs::write(&path, "{\"zoom\": 90,}").unwrap();
+        assert_eq!(load_settings_from(&path, &[], true), d);
+        assert_eq!([1, 2].map(|n| std::fs::read_to_string(bad(n)).unwrap()), ["[1]", "{\"zoom\": 90,}"]);
+        assert!(!path.exists());
+        let _ = [1, 2].map(|n| std::fs::remove_file(bad(n)));
+        assert_eq!(load_settings_from(&path, &[], true), d);
     }
 
     fn make(json: &str) -> String {
