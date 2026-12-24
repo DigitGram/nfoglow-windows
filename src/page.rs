@@ -257,6 +257,9 @@ mod tests {
         assert_eq!(p.matches, [(0, 5, 10)]);
         p.find("");
         assert!(p.matches.is_empty());
+        let mut turkish = page("İİ title");
+        turkish.find("title");
+        assert_eq!(turkish.matches, [(0, 3, 8)]);
         assert_eq!(Page::fill("██ ║ Title: x ║\n▓▓▓\n   more".as_bytes(), "auto", true).text(), ["Title: x", "", "more"]);
         assert_eq!((page("日本語 x").cols, page("한 x").east_asian(), page("漢かな").east_asian(), page("漢").east_asian()), (8, Some('한'), Some('か'), Some('漢')));
         assert_eq!(page("██ ║ é").east_asian(), None);
