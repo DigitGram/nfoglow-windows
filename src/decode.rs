@@ -303,22 +303,33 @@ pub fn parse_ansi(text: &str, width: Option<u16>) -> (Vec<String>, Colors) {
     (lines, colors)
 }
 
-/// The member to show: the first .nfo, else .diz/.ans/.asc; None when there is none.
-fn best<'a>(names: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+/// The NFOs among the files of an archive: .nfo first, then .diz, .ans and .asc; the main folder before its subfolders,
+/// then by name.
+fn nfos<T>(entries: impl Iterator<Item = (String, T)>) -> Vec<(String, T)> {
     // by its ending, not by an extension: a member named ".nfo" has none
-    let rank = |n: &str| NFO_SUFFIXES.iter().position(|s| n.to_lowercase().ends_with(s));
-    names.filter(|n| rank(n).is_some()).min_by_key(|n| (rank(n), n.to_lowercase()))
+    let rank = |low: &str| NFO_SUFFIXES.iter().position(|s| low.ends_with(s));
+    let mut found: Vec<_> = entries
+        .map(|(name, entry)| (name.replace('\\', "/"), entry)) // old DOS packers wrote cd1\a.nfo
+        // __MACOSX: what macOS puts into a ZIP beside each file, with the same ending but no text in it
+        .filter(|(name, _)| rank(&name.to_lowercase()).is_some() && !name.starts_with("__MACOSX/"))
+        .collect();
+    found.sort_by_cached_key(|(name, _)| {
+        let low = name.to_lowercase();
+        (rank(&low), low.matches('/').count(), low)
+    });
+    found
 }
 
-/// The bytes of a file, at most MAX_MEMBER: a video dropped by mistake must not fill the memory.
-fn read_file(path: &Path) -> Result<Vec<u8>, String> {
-    let mut data = Vec::new();
+/// The bytes of a file, at most limit: a video dropped by mistake must not fill the memory.
+fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    file.take(MAX_MEMBER + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
-    if data.len() as u64 > MAX_MEMBER {
-        return Err("file too large".into());
-    }
-    Ok(data)
+    read_up_to(file, limit)
+}
+
+fn read_up_to(from: impl Read, limit: u64) -> Result<Vec<u8>, String> {
+    let mut data = Vec::new();
+    from.take(limit + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
+    if data.len() as u64 > limit { Err("file too large".into()) } else { Ok(data) }
 }
 
 /// (name, bytes) of the files a pyReScene .srr stores (the NFO, SFV, ...).
@@ -347,44 +358,61 @@ pub fn srr_files(data: &[u8]) -> Result<Vec<(String, &[u8])>, String> {
     Ok(files)
 }
 
-fn base_name(path: &str) -> &str {
-    path.rsplit(['/', '\\']).next().unwrap_or(path)
+/// An NFO as read from the disk.
+#[derive(Debug, Default)]
+pub struct Opened {
+    pub data: Vec<u8>,
+    pub name: String,         // as shown to the user
+    pub members: Vec<String>, // all NFOs of the archive it is from; empty for a plain file
+    pub member: usize,        // which of them this is
 }
 
-/// (bytes, display name) of an NFO file, or of the NFO inside a ZIP or a pyReScene .srr (the first .nfo, else
-/// .diz/.ans/.asc). The error is a message for the window: unreadable files and archives without an NFO.
+/// (bytes, display name) of an NFO file, or of the first NFO inside a ZIP or a pyReScene .srr.
 pub fn read(path: &Path) -> Result<(Vec<u8>, String), String> {
+    read_member(path, None).map(|o| (o.data, o.name))
+}
+
+/// Read an NFO file, or one of the NFOs inside a ZIP or a pyReScene .srr. member: (index, name) of the one to read, else
+/// the first. An archive that changed since is searched for the name.
+/// The error is a message for the window: unreadable files and archives without an NFO.
+pub fn read_member(path: &Path, member: Option<(usize, &str)>) -> Result<Opened, String> {
     let file_name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let low = file_name.to_lowercase();
-    let no_nfo = || "no NFO inside".to_string();
-    if low.ends_with(".zip") {
-        let mut zip = zip::ZipArchive::new(std::fs::File::open(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        // by_index_raw: name and size only, so an encrypted member is still listed (and reading it gives the message)
-        let members: Vec<(usize, String)> = (0..zip.len())
-            .filter_map(|i| {
-                let f = zip.by_index_raw(i).ok()?;
-                (f.size() <= MAX_MEMBER).then_some((i, f.name().ok()?.into_owned()))
-            })
-            .collect();
-        let name = best(members.iter().map(|m| m.1.as_str())).ok_or_else(no_nfo)?;
-        let index = members.iter().find(|m| m.1 == name).unwrap().0;
-        let mut data = Vec::new();
-        // encrypted, a packing method the library lacks, damaged or cut-off data: all end here as a message.
-        // take(): the size in the header may lie
-        zip.by_index(index).map_err(|e| e.to_string())?.take(MAX_MEMBER + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
-        if data.len() as u64 > MAX_MEMBER {
-            return Err("file too large".into());
+    let pick = |names: &[String]| {
+        let (index, name) = member.unwrap_or_default();
+        if names.is_empty() {
+            Err("no NFO inside".to_string())
+        } else if names.get(index).is_some_and(|n| n == name) {
+            Ok(index)
+        } else {
+            Ok(names.iter().position(|n| n == name).unwrap_or(0))
         }
-        Ok((data, format!("{file_name} › {}", base_name(name))))
+    };
+    let (data, members, member) = if low.ends_with(".zip") {
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        // by_index_raw: name and size only, so an encrypted member is still listed (and reading it gives the message).
+        // Backwards: of two with the same name the later one is the newer one
+        let entries = (0..zip.len()).rev().filter_map(|i| {
+            let f = zip.by_index_raw(i).ok()?;
+            (f.size() <= MAX_MEMBER).then_some((f.name().ok()?.into_owned(), i))
+        });
+        let (names, entries): (Vec<_>, Vec<_>) = nfos(entries).into_iter().unzip();
+        let index = pick(&names)?;
+        // encrypted, a packing method the library lacks, damaged or cut-off data: all end here as a message.
+        // With a limit again: the size in the header may lie
+        let data = read_up_to(zip.by_index(entries[index]).map_err(|e| e.to_string())?, MAX_MEMBER)?;
+        (data, names, index)
     } else if low.ends_with(".srr") {
-        let data = read_file(path)?;
-        let files = srr_files(&data)?;
-        let name = best(files.iter().map(|f| f.0.as_str())).ok_or_else(no_nfo)?;
-        let member = files.iter().find(|f| f.0 == name).unwrap().1.to_vec();
-        Ok((member, format!("{file_name} › {}", base_name(name))))
+        let data = read_file(path, MAX_MEMBER)?;
+        let files = srr_files(&data)?.into_iter();
+        let (names, files): (Vec<_>, Vec<_>) = nfos(files).into_iter().unzip();
+        let index = pick(&names)?;
+        (files[index].to_vec(), names, index)
     } else {
-        Ok((read_file(path)?, file_name))
-    }
+        return Ok(Opened { data: read_file(path, MAX_MEMBER)?, name: file_name, ..Default::default() });
+    };
+    let base = members[member].rsplit('/').next().unwrap_or_default();
+    Ok(Opened { data, name: format!("{file_name} › {base}"), members, member })
 }
 
 #[cfg(test)]
@@ -522,6 +550,16 @@ mod tests {
         std::fs::write(dir.join("movie.nfo"), vec![0; MAX_MEMBER as usize + 1]).unwrap(); // too big to be an NFO
         assert_eq!(read(&dir.join("movie.nfo")).unwrap_err(), "file too large");
         assert!(read(&dir.join("missing.nfo")).is_err());
+        // several NFOs: .nfo first, the main folder before the subfolders, nothing of macOS
+        let several: [(&str, &[u8]); 6] = [("a.diz", b"diz"), ("cd1\\a.nfo", b"cd1"), ("__MACOSX/._b.nfo", b"mac"), ("cd1/b.nfo", b"b1"), ("z.nfo", b"main"), ("x.txt", b"x")];
+        zip_file(&z, &several, stored);
+        let first = read_member(&z, None).unwrap();
+        assert_eq!((first.data.as_slice(), first.member), (&b"main"[..], 0));
+        assert_eq!(first.members, ["z.nfo", "cd1/a.nfo", "cd1/b.nfo", "a.diz"]);
+        let third = read_member(&z, Some((2, "cd1/b.nfo"))).unwrap();
+        assert_eq!((third.data.as_slice(), third.name.as_str(), third.member), (&b"b1"[..], "release.zip › b.nfo", 2));
+        assert_eq!(read_member(&z, Some((0, "a.diz"))).unwrap().member, 3); // the archive changed: found by its name
+        assert_eq!(read_member(&z, Some((9, "gone.nfo"))).unwrap().member, 0);
         // damaged packed data is a message, not a crash
         zip_file(&z, &[("group.nfo", &b"x".repeat(5000))], zip::CompressionMethod::Deflated);
         let mut data = std::fs::read(&z).unwrap();

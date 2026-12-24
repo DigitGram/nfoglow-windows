@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 const BASE_PX: f32 = 16.; // font size at 100 % zoom: the DOS font then has its 8 x 16 pixels
 const SIDEBAR: f32 = 320.; // as wide as the sidebar of NfoGlow for Linux at most: the style names fit a third of it
 const BROWSE_SUFFIXES: [&str; 5] = [".nfo", ".diz", ".ans", ".asc", ".srr"]; // what the arrow keys step through in a folder
+const MENU_MAX: usize = 500; // NFOs listed in the menu of an archive
 const WHEEL_POINTS: f32 = 40.; // this many points of a touchpad count as one notch of the mouse wheel
 const EDGE: f32 = 32.; // points inside the view's edge where dragging a selection already scrolls
 const THEMES: [(&str, &str); 8] = [("light", "Light"), ("dark", "Dark"), ("bw", "Black & White"), ("amber", "Amber"),
@@ -79,6 +80,8 @@ struct App {
     path: Option<PathBuf>,
     data: Vec<u8>,
     name: String,
+    members: Vec<String>, // the NFOs in the open archive; empty for a plain file
+    member: usize,        // which of them is shown
     siblings: Vec<PathBuf>, // the NFOs in the folder of the open file
     text_only: bool,
     zoom: i64, // percent, of this window; cfg["zoom"] is the default
@@ -464,18 +467,26 @@ impl App {
     // ------------------------------------------------------------ file
 
     fn load(&mut self, ctx: &egui::Context, path: &Path, resize: bool) {
-        self.load_as(ctx, path, resize, false);
+        if let Some(file) = self.open(ctx, path, None, false) {
+            self.show(ctx, path, file, resize, false);
+        }
     }
 
-    /// browsing: stepping through the folder with the arrow keys, where the long effects would play at every key.
-    fn load_as(&mut self, ctx: &egui::Context, path: &Path, resize: bool, browsing: bool) {
-        match decode::read(path) {
-            Ok((data, name)) => (self.data, self.name) = (data, name),
-            Err(error) => {
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                return self.toast(ctx, tr("Cannot open {name}: {error}").replace("{name}", &name).replace("{error}", &error), 5.);
-            }
+    /// Read a file (member: of an archive, see decode::read_member). On an error a note says why, unless quiet, and the old
+    /// file stays.
+    fn open(&mut self, ctx: &egui::Context, path: &Path, member: Option<(usize, &str)>, quiet: bool) -> Option<decode::Opened> {
+        let file = decode::read_member(path, member);
+        if let Some(error) = file.as_ref().err().filter(|_| !quiet) {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            self.toast(ctx, tr("Cannot open {name}: {error}").replace("{name}", &name).replace("{error}", error), 5.);
         }
+        file.ok()
+    }
+
+    /// Show a file that was read. browsing: stepping through the NFOs with the arrow keys, where the long effects would
+    /// play at every key.
+    fn show(&mut self, ctx: &egui::Context, path: &Path, file: decode::Opened, resize: bool, browsing: bool) {
+        (self.data, self.name, self.members, self.member) = (file.data, file.name, file.members, file.member);
         self.path = Some(path.to_path_buf());
         (self.stamp, self.stamp_seen) = (stamp(path), None);
         // the NFO and SRR files in the folder, sorted by name: the arrow keys step through them
@@ -515,18 +526,38 @@ impl App {
 
     /// Read the file again and keep the scroll position.
     fn reread(&mut self, ctx: &egui::Context) {
-        if let Some(path) = self.path.clone() {
-            let top = self.offset;
-            self.load(ctx, &path, false);
-            self.scroll_to = Some(top);
+        let Some(path) = self.path.clone() else { return };
+        let (top, shown) = (self.offset, self.members.get(self.member).cloned());
+        if let Some(file) = self.open(ctx, &path, shown.as_deref().map(|name| (self.member, name)), false) {
+            self.show(ctx, &path, file, false, false);
         }
+        self.scroll_to = Some(top);
     }
 
-    fn browse(&mut self, ctx: &egui::Context, step: isize) {
-        let here = self.siblings.iter().position(|p| Some(p) == self.path.as_ref());
+    /// Show another NFO of the open archive. Returns whether that worked.
+    fn show_member(&mut self, ctx: &egui::Context, i: usize, quiet: bool) -> bool {
+        let (path, name) = (self.path.clone().unwrap(), self.members[i].clone());
+        let file = self.open(ctx, &path, Some((i, &name)), quiet);
         // a jumping window while browsing would be annoying: no resize
-        if let Some(next) = here.and_then(|i| self.siblings.get(i.checked_add_signed(step)?).cloned()) {
-            self.load_as(ctx, &next, false, true);
+        file.map(|file| self.show(ctx, &path, file, false, true)).is_some()
+    }
+
+    /// The next or previous NFO: first through the open archive, then on to the next file of the folder.
+    fn browse(&mut self, ctx: &egui::Context, step: isize) {
+        let after = |at: usize, len: usize| std::iter::successors(at.checked_add_signed(step), move |i| i.checked_add_signed(step)).take_while(move |i| *i < len).take(100);
+        let mut failed = false; // a damaged one is skipped, with one note; 100 in a row are enough
+        for i in after(self.member, self.members.len()) {
+            if self.show_member(ctx, i, failed) {
+                return;
+            }
+            failed = true;
+        }
+        let files = self.siblings.clone();
+        let here = files.iter().position(|p| Some(p) == self.path.as_ref());
+        if let Some(next) = here.and_then(|i| files.get(i.checked_add_signed(step)?)) {
+            if let Some(file) = self.open(ctx, next, None, failed) {
+                self.show(ctx, next, file, false, true);
+            }
         }
     }
 
@@ -840,6 +871,25 @@ impl App {
                 }
             }
         });
+        if self.members.len() > 1 {
+            // an archive with several NFOs: which one is shown, and a menu of all of them
+            let mut picked = None;
+            ui.menu_button(format!("{}/{}", self.member + 1, self.members.len()), |ui| {
+                egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.7).show(ui, |ui| {
+                    for (i, name) in self.members.iter().enumerate().take(MENU_MAX) {
+                        if ui.radio(i == self.member, name).clicked() {
+                            picked = Some(i);
+                            ui.close();
+                        }
+                    }
+                });
+            })
+            .response
+            .on_hover_text(tr("NFOs in this archive (← →)"));
+            if let Some(i) = picked {
+                self.show_member(&ctx, i, false);
+            }
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // stays open while the zoom is changed, as the menu of NfoGlow for Linux; the other entries close it
             egui::containers::menu::MenuButton::from_button(egui::Button::new(ui::icon(ui, ui::MENU, 16.)))
@@ -1408,7 +1458,7 @@ const SHORTCUTS: [(&str, &[(&[&str], &str)]); 4] = [
     ("View", &[(&["Ctrl", "T"], "Art or text only"), (&["F9"], "Effects sidebar"), (&["Ctrl", "Z"], "Undo the last change to the look"),
         (&["Ctrl", "M"], "Music on or off"), (&["Ctrl", "+"], "Zoom in"), (&["Ctrl", "−"], "Zoom out"), (&["Ctrl", "0"], "Default zoom"),
         (&["Ctrl", "Mouse wheel"], "Zoom"), (&["F5"], "Reload")]),
-    ("Moving around", &[(&["←"], "Previous NFO in the folder"), (&["→"], "Next NFO in the folder"), (&["Space"], "Page down"),
+    ("Moving around", &[(&["←"], "Previous NFO"), (&["→"], "Next NFO"), (&["Space"], "Page down"),
         (&["Shift", "Space"], "Page up"), (&["↑"], "Scroll up"), (&["↓"], "Scroll down"), (&["Home"], "Top"), (&["End"], "Bottom")]),
     ("Text", &[(&["Ctrl", "F"], "Search"), (&["Enter"], "Next match"), (&["Shift", "Enter"], "Previous match"), (&["Ctrl", "C"], "Copy"),
         (&["Ctrl", "A"], "Select all"), (&["Ctrl", "S"], "Save as PNG")]),
@@ -1606,6 +1656,8 @@ fn main() -> eframe::Result {
                 path: None,
                 data: Vec::new(),
                 name: String::new(),
+                members: Vec::new(),
+                member: 0,
                 siblings: Vec::new(),
                 text_only: false,
                 cache: view::Cache::default(),
