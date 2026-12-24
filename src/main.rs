@@ -114,7 +114,7 @@ struct App {
     settle: u8,        // frames in which the window is still kept inside the screen (see fit_to_screen)
     settle_until: f64, // the latest time (egui time) for that, however slow the frames are; -1: not started yet
     drag_from: Option<page::Cell>,
-    looks_before: Vec<core::Cfg>, // the Undo list
+    looks_before: Vec<(core::Cfg, bool)>, // the Undo list: the look before each change, and whether it was on trial
     saved_look: Option<core::Cfg>, // the look in the settings while another one is tried in the sidebar
     last_change: (String, f64),
     shortcuts: bool, // the keyboard shortcuts window is open
@@ -271,11 +271,9 @@ impl App {
         }
         let now = ctx.input(|i| i.time);
         let look = core::LOOK.contains(&key) || key == "font" || key == "custom";
-        // a slider or a colour dragged around is one step, and so are the many settings of a style (one frame)
-        if look && !(self.last_change.0 == key && now - self.last_change.1 < 1.) && self.last_change != ("".into(), now) {
-            let before = self.look_now();
-            self.looks_before.push(before);
-            self.looks_before.drain(..self.looks_before.len().saturating_sub(100));
+        // a slider or a colour dragged around is one step
+        if look && !(self.last_change.0 == key && now - self.last_change.1 < 1.) {
+            self.remember_look();
         }
         // a change made with the sidebar open is a trial until it is kept (as in NfoGlow for Linux); with the
         // sidebar shut (the settings by Ctrl+,) it is saved at once, or it would be lost without a sign
@@ -286,6 +284,23 @@ impl App {
             self.last_change = (key.into(), now);
         }
         self.set(ctx, key, value);
+        if look {
+            self.show_trial(ctx);
+        }
+    }
+
+    /// Put the look as it is now on the Undo list.
+    fn remember_look(&mut self) {
+        self.looks_before.push((self.look_now(), self.saved_look.is_some()));
+        self.looks_before.drain(..self.looks_before.len().saturating_sub(100));
+    }
+
+    /// A look on trial that was changed by hand: open the sidebar, where Keep and Back are, or the change would be lost
+    /// without a sign.
+    fn show_trial(&mut self, ctx: &egui::Context) {
+        if self.saved_look.is_some() && self.cfg["sidebar"] != true {
+            self.set(ctx, "sidebar", json!(true));
+        }
     }
 
     /// The look as it is now: what Undo, Keep and Back work with.
@@ -313,9 +328,11 @@ impl App {
 
     /// Back to the look in the settings; the one left is a step on the Undo list.
     fn back_look(&mut self, ctx: &egui::Context) {
-        let Some(saved) = self.saved_look.take() else { return };
-        let now = self.look_now();
-        self.looks_before.push(now);
+        if self.saved_look.is_none() {
+            return;
+        }
+        self.remember_look();
+        let saved = self.saved_look.take().unwrap();
         for (key, value) in saved {
             if self.cfg[&key] != value {
                 self.set(ctx, &key, value);
@@ -384,22 +401,26 @@ impl App {
         }
     }
 
-    /// Several settings as one step on the Undo list.
+    /// Several settings of the look as one step on the Undo list.
     fn change_all(&mut self, ctx: &egui::Context, look: &core::Cfg) {
-        let mut first = true;
-        for (key, value) in look {
-            if self.cfg[key] != *value {
-                if first {
-                    self.last_change = (String::new(), -9.); // a step of its own
-                    self.change(ctx, key, value.clone());
-                    self.last_change = (String::new(), ctx.input(|i| i.time)); // the rest belongs to it
-                    first = false;
-                } else {
-                    self.set(ctx, key, value.clone());
-                }
-            }
+        self.put_on(ctx, look, self.cfg["sidebar"] == true);
+        self.show_trial(ctx);
+    }
+
+    /// The same for a look from elsewhere. trial: it is not saved until it is kept.
+    fn put_on(&mut self, ctx: &egui::Context, look: &core::Cfg, trial: bool) {
+        let new: Vec<_> = look.iter().filter(|(key, value)| self.cfg[*key] != **value).collect();
+        if new.is_empty() {
+            return;
         }
-        self.last_change = (String::new(), -9.);
+        self.remember_look();
+        if trial && self.saved_look.is_none() {
+            self.saved_look = Some(self.look_now());
+        }
+        for (key, value) in new {
+            self.set(ctx, key, value.clone());
+        }
+        self.last_change = (String::new(), -9.); // the next change is a step of its own
     }
 
     /// The theme, and with it its colour ramp, unless the ramp was set by hand.
@@ -416,9 +437,6 @@ impl App {
     /// A look from a shared code, as one step on the Undo list. Like a rolled look it is on trial until kept (the Keep
     /// card in the sidebar, which opens for it), whether or not the sidebar was open.
     fn apply_look(&mut self, ctx: &egui::Context, mut look: core::Cfg) {
-        if self.saved_look.is_none() {
-            self.saved_look = Some(self.look_now());
-        }
         if self.cfg["sidebar"] != true {
             self.set(ctx, "sidebar", json!(true));
         }
@@ -427,11 +445,14 @@ impl App {
                 look.insert("font".into(), json!(if dos { core::DOS_FONT } else { core::FONT }));
             }
         }
-        self.change_all(ctx, &look);
+        self.put_on(ctx, &look, true);
     }
 
     fn undo(&mut self, ctx: &egui::Context) {
-        if let Some(before) = self.looks_before.pop() {
+        if let Some((before, trial)) = self.looks_before.pop() {
+            if trial && self.saved_look.is_none() {
+                self.saved_look = Some(self.look_now()); // it was not kept, so it must not get into the settings now
+            }
             for (key, value) in before {
                 if self.cfg[&key] != value {
                     self.set(ctx, &key, value);
@@ -533,9 +554,6 @@ impl App {
 
     /// A new random look (theme, glow, colours, animation, tube, opening), as one step on the Undo list.
     fn roll_look(&mut self, ctx: &egui::Context) {
-        if self.saved_look.is_none() {
-            self.saved_look = Some(self.look_now()); // a rolled look is shown at once but not saved
-        }
         self.rolls += 1;
         // the clock of the computer too: at the start the window's own clock is still at 0, and every start would roll the same
         let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_micros() % 100_000);
@@ -566,7 +584,7 @@ impl App {
             "font": if rnd() < 0.25 { core::DOS_FONT } else { core::FONT }, // the VGA font now and then
             "neon_flicker": style == "halo" && !pulse && rnd() < 0.25, // not both: they beat the same glow
             "glow_mode": if style == "off" { self.cfg["glow_mode"].as_str().unwrap() } else { style }});
-        self.change_all(ctx, look.as_object().unwrap());
+        self.put_on(ctx, look.as_object().unwrap(), true); // shown at once but not saved
     }
 
     fn set_text_only(&mut self, ctx: &egui::Context, on: bool) {
