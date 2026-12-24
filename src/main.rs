@@ -118,6 +118,8 @@ struct App {
     last_change: (String, f64),
     shortcuts: bool, // the keyboard shortcuts window is open
     ask_name: Option<&'static str>, // an export would have replaced an NFO: ask for another name (the suffix)
+    east_asian: Option<&'static str>, // the font that is loaded for the NFO's Chinese, Japanese or Korean text
+    new_fonts: bool, // it changed: the images made of the text are to be made again
     stamp: Option<(Option<std::time::SystemTime>, u64)>, // when the open file was written and how big it was
     stamp_seen: Option<(Option<std::time::SystemTime>, u64)>, // a change seen once: read when it holds still
     next_look: f64, // when to look at the file again
@@ -145,9 +147,18 @@ pub fn installed_fonts() -> Vec<&'static str> {
     if found.is_empty() { MONO_FONTS.iter().map(|f| f.0).collect() } else { found }
 }
 
+/// The font file for the Chinese, Japanese or Korean text of an NFO, if it has any.
+fn east_asian_font(page: &Page) -> Option<&'static str> {
+    page.east_asian().map(|c| match c {
+        '\u{3040}'..='\u{30ff}' => "YuGothM.ttc",
+        '\u{ac00}'..='\u{d7a3}' => "malgun.ttf",
+        _ => "msyh.ttc",
+    })
+}
+
 /// The fonts: Segoe UI for the window, the chosen monospace font (Consolas by default) or the bundled DOS font for the
-/// NFO. On Linux (developing) DejaVu stands in.
-fn set_fonts(ctx: &egui::Context, font: &str) {
+/// NFO. On Linux (developing) DejaVu stands in. east_asian: see east_asian_font.
+fn set_fonts(ctx: &egui::Context, font: &str, east_asian: Option<&str>) {
     let dos = font == core::DOS_FONT;
     let mut fonts = egui::FontDefinitions::empty();
     let mut add = |name: &str, data: egui::FontData| {
@@ -162,20 +173,24 @@ fn set_fonts(ctx: &egui::Context, font: &str) {
         .or_else(|| file([windows_font("consola.ttf"), "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf".into()]))
         .filter(|_| !dos)
         .map(|d| add("mono", d));
-    // Japanese and Chinese need a font of their own, a big one: only read for these languages
+    // Japanese, Chinese and Korean need a font of their own, a big one: only read for these languages. Not every Windows
+    // has the one for its language, so the others follow
+    let noto = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc";
+    let big = |first: &str| [first, "YuGothM.ttc", "msyh.ttc", "malgun.ttf"].into_iter().find_map(|f| file([windows_font(f), noto.into()]));
     let cjk = match i18n::current() {
-        "ja" => file([windows_font("YuGothM.ttc"), "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc".into()]).or_else(|| file([windows_font("meiryo.ttc"), String::new()])),
-        "zh_CN" => file([windows_font("msyh.ttc"), "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc".into()]),
+        "ja" => big("YuGothM.ttc"),
+        "zh_CN" => big("msyh.ttc"),
         _ => None,
     }
     .map(|d| add("cjk", d));
+    let page_cjk = east_asian.and_then(big).map(|d| add("page-cjk", d));
     // the icons of Windows 11, else those of Windows 10 (the same code points); none when developing on Linux
     if let Some(icons) = file([windows_font("SegoeIcons.ttf"), windows_font("segmdl2.ttf")]) {
         fonts.families.insert(ui::icon_family(), vec![add("icons", icons)]);
     }
     // the DOS font last: it has every sign of CP437, for those the others lack
     fonts.families.insert(egui::FontFamily::Proportional, ui_font.into_iter().chain(cjk).chain([dos_font.clone()]).collect());
-    fonts.families.insert(egui::FontFamily::Monospace, mono.into_iter().chain([dos_font]).collect());
+    fonts.families.insert(egui::FontFamily::Monospace, mono.into_iter().chain([dos_font]).chain(page_cjk).collect());
     ctx.set_fonts(fonts);
 }
 
@@ -311,10 +326,10 @@ impl App {
         self.save();
         match key {
             "encoding" => self.reload(ctx),
-            "font" => set_fonts(ctx, self.cfg["font"].as_str().unwrap_or(core::FONT)),
+            "font" => self.set_fonts(ctx),
             "language" => {
                 i18n::set_language(self.cfg["language"].as_str().unwrap());
-                set_fonts(ctx, self.cfg["font"].as_str().unwrap_or(core::FONT));
+                self.set_fonts(ctx);
             }
             "music" | "music_dir" | "music_shuffle" => self.apply_music(ctx),
             "volume" => {
@@ -324,6 +339,11 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    fn set_fonts(&mut self, ctx: &egui::Context) {
+        set_fonts(ctx, self.cfg["font"].as_str().unwrap_or(core::FONT), self.east_asian);
+        self.new_fonts = true;
     }
 
     /// Music on or off, from the folder (or the built-in chiptunes) in the chosen order.
@@ -459,6 +479,11 @@ impl App {
         }
         self.page = Page::fill(&self.data, self.cfg["encoding"].as_str().unwrap(), self.text_only);
         self.page_id += 1;
+        let font = east_asian_font(&self.page);
+        if font.is_some() && font != self.east_asian {
+            self.east_asian = font;
+            self.set_fonts(ctx);
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("{} – NfoGlow", self.name)));
         if let Some(query) = self.search.clone() {
             self.page.find(&query);
@@ -1260,6 +1285,9 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if std::mem::take(&mut self.new_fonts) {
+            self.page_id += 1; // they are there from this frame on
+        }
         if let Some(path) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone())) {
             self.load(&ctx, &path, true);
         }
@@ -1508,16 +1536,16 @@ fn main() -> eframe::Result {
         if flag == "--export" {
             // an NFO as a PNG or PDF without a window, in the look of the settings
             let cfg = core::load_settings(&choices, false);
-            let ctx = egui::Context::default();
-            set_fonts(&ctx, cfg["font"].as_str().unwrap_or(core::FONT));
-            let _ = ctx.run_ui(Default::default(), |_| {}); // the fonts are there after the first frame
-            let font = FontId::monospace(BASE_PX * cfg["zoom"].as_i64().unwrap_or(100) as f32 / 100.);
-            let (cw, ch) = ctx.fonts_mut(|f| (f.glyph_width(&font, 'M'), f.row_height(&font).ceil()));
             let done = decode::read(Path::new(from)).and_then(|(data, _)| {
                 if export::would_overwrite(Path::new(to), Path::new(from)) {
                     return Err(format!("{to}: an export cannot replace an NFO, text or archive file; use a name ending in .png or .pdf"));
                 }
                 let page = Page::fill(&data, cfg["encoding"].as_str().unwrap(), false);
+                let ctx = egui::Context::default();
+                set_fonts(&ctx, cfg["font"].as_str().unwrap_or(core::FONT), east_asian_font(&page));
+                let _ = ctx.run_ui(Default::default(), |_| {}); // the fonts are there after the first frame
+                let font = FontId::monospace(BASE_PX * cfg["zoom"].as_i64().unwrap_or(100) as f32 / 100.);
+                let (cw, ch) = ctx.fonts_mut(|f| (f.glyph_width(&font, 'M'), f.row_height(&font).ceil()));
                 let pic = export::render(&ctx, &page, &cfg, &core::theme_colors(&cfg), &font, cw, ch, false)?;
                 export::save(&pic, Path::new(to))
             });
@@ -1589,6 +1617,8 @@ fn main() -> eframe::Result {
                 last_change: (String::new(), -9.),
                 shortcuts: false,
                 ask_name: None,
+                east_asian: None,
+                new_fonts: false,
                 stamp: None,
                 stamp_seen: None,
                 next_look: 0.,
@@ -1598,7 +1628,7 @@ fn main() -> eframe::Result {
             if let Some(rs) = &app.render {
                 post::setup(rs);
             }
-            set_fonts(ctx, app.cfg["font"].as_str().unwrap_or(core::FONT));
+            app.set_fonts(ctx);
             if app.cfg["random_on_start"] == true {
                 app.roll_look(ctx); // a surprise look for this start only: "Keep" in the effects sidebar makes it yours
             }

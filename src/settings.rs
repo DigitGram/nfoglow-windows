@@ -410,7 +410,7 @@ impl App {
         self.cfg = core::defaults();
         self.looks_before.clear();
         i18n::set_language("auto");
-        crate::set_fonts(ctx, self.cfg["font"].as_str().unwrap_or(core::FONT));
+        self.set_fonts(ctx);
         self.use_system_theme(ctx); // saves the settings
         self.apply_music(ctx);
         self.zoom = 100;

@@ -5,6 +5,8 @@
 use crate::core::{block, clean_text, is_art, plain_lines, SQUARE};
 use crate::decode::{decode, is_ansi, parse_ansi, Colors};
 
+use unicode_width::UnicodeWidthChar;
+
 pub type Cell = (usize, usize); // (row, column)
 
 #[derive(Default)]
@@ -22,6 +24,11 @@ pub struct Page {
 
 fn word(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '_'
+}
+
+/// Chinese, Japanese and Korean characters are two columns wide.
+fn wide(ch: char) -> bool {
+    !ch.is_ascii() && ch.width() == Some(2)
 }
 
 /// The length of a web or e-mail address without the punctuation after it; a ")" that closes a "(" of the address stays.
@@ -113,7 +120,7 @@ impl Page {
             }
         }
         Page {
-            cols: lines.iter().map(Vec::len).max().unwrap_or(0),
+            cols: lines.iter().map(|l| l.len() + l.iter().filter(|&&c| wide(c)).count()).max().unwrap_or(0),
             links: lines.iter().map(|l| if colors.is_some() { Vec::new() } else { links(l) }).collect(),
             group,
             lines,
@@ -142,6 +149,14 @@ impl Page {
 
     pub fn link_at(&self, r: usize, c: usize) -> Option<&str> {
         self.links.get(r)?.iter().find(|l| l.0 <= c && c < l.1).map(|l| l.2.as_str())
+    }
+
+    /// The first Chinese, Japanese or Korean character, if there is any: no monospace font of Windows has these.
+    /// Kana and Hangul come before the Han characters, which all three languages use.
+    pub fn east_asian(&self) -> Option<char> {
+        let mut found = self.lines.iter().flatten().copied().filter(|&c| wide(c)).peekable();
+        let first = found.peek().copied();
+        found.find(|c| matches!(c, '\u{3040}'..='\u{30ff}' | '\u{ac00}'..='\u{d7a3}')).or(first)
     }
 
     pub fn text(&self) -> Vec<String> {
@@ -243,6 +258,8 @@ mod tests {
         p.find("");
         assert!(p.matches.is_empty());
         assert_eq!(Page::fill("██ ║ Title: x ║\n▓▓▓\n   more".as_bytes(), "auto", true).text(), ["Title: x", "", "more"]);
+        assert_eq!((page("日本語 x").cols, page("한 x").east_asian(), page("漢かな").east_asian(), page("漢").east_asian()), (8, Some('한'), Some('か'), Some('漢')));
+        assert_eq!(page("██ ║ é").east_asian(), None);
         assert_eq!(Page::fill("Title: x\rmore text".as_bytes(), "auto", true).text(), ["Title: x", "more text"]); // old Mac line ends
     }
 }

@@ -196,7 +196,8 @@ pub fn render(ctx: &egui::Context, page: &Page, cfg: &Cfg, theme: &Theme, font: 
         }
         for (a, b, _) in page.links.get(r).into_iter().flatten() {
             let under = y(r as f32) + (ch * 0.92) as i64;
-            pic.fill(x(*a as f32), under, x(*b as f32), under + s.round().max(1.) as i64, theme.link, 1.);
+            let at = |c: usize| x(0.) + (view::text_x(&galley, c) * s).round() as i64;
+            pic.fill(at(*a), under, at(*b), under + s.round().max(1.) as i64, theme.link, 1.);
         }
     }
     let atlas = ctx.fonts(|f| f.image());

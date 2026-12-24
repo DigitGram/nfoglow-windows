@@ -141,7 +141,7 @@ pub fn bake_text(ctx: &egui::Context, page: &Page, theme: &Theme, font: &FontId,
         }
         for (a, b, _) in page.links.get(r).into_iter().flatten() {
             // the underline of a link glows too
-            let (y, x0, x1) = ((m + (r as f32 + 0.92) * ch) / k, (m + *a as f32 * cw) / k, (m + *b as f32 * cw) / k);
+            let (y, x0, x1) = ((m + (r as f32 + 0.92) * ch) / k, (m + text_x(galley, *a)) / k, (m + text_x(galley, *b)) / k);
             for px in x0 as usize..(x1 as usize).min(w) {
                 if let Some(cell) = sum.get_mut(y as usize * w + px) {
                     for c in 0..3 {
@@ -196,6 +196,11 @@ pub fn row_text(page: &Page, r: usize, theme: &Theme, font: &FontId) -> LayoutJo
     }
     job.append(&run, 0., format);
     job
+}
+
+/// Where character c of a row laid out from row_text starts: Chinese, Japanese and Korean ones are wider than a cell.
+pub fn text_x(row: &egui::Galley, c: usize) -> f32 {
+    row.pos_from_cursor(egui::text::CCursor::new(c)).left()
 }
 
 /// What moves, for one frame.
