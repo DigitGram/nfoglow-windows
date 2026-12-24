@@ -119,12 +119,21 @@ impl Ink {
 /// (foreground, background) of every cell of a line
 pub type Colors = Vec<Vec<(Rgb, Rgb)>>;
 
+type AnsiGrid = HashMap<(usize, usize), (char, Rgb, Rgb)>; // (row, column) -> character, foreground, background
+
+/// Nothing to see: only blanks (\u{a0} too, the blank 0xFF of CP437) on black.
+fn blank_page(grid: &AnsiGrid) -> bool {
+    grid.values().all(|(ch, _, bg)| ch.is_whitespace() && *bg == VGA[0])
+}
+
 /// ANSI art -> (lines, colors). Handles SGR colours (16, 256, true colour, bold = bright, blink = bright background
-/// like iCE colour) and cursor movement.
+/// like iCE colour), cursor movement, and clearing the screen (2J) or a line (K).
 /// shortcut: no scroll regions or line wrapping modes, ANSI art rarely uses them; upgrade when a file needs them.
 pub fn parse_ansi(text: &str, width: Option<u16>) -> (Vec<String>, Colors) {
     let width = width.unwrap_or(80).max(1) as usize;
-    let mut grid: HashMap<(usize, usize), (char, Rgb, Rgb)> = HashMap::new();
+    let mut grid = AnsiGrid::new();
+    let mut cleared = None; // the page before the last 2J
+    let mut erase = MAX_CELLS; // cells that K may still clear: a file full of them would take minutes
     let (mut r, mut c, mut saved) = (0usize, 0usize, (0usize, 0usize));
     let (mut fg, mut bg, mut bold, mut blink, mut inverse) = (Ink::Vga(7), Ink::Vga(0), false, false, false);
     let mut cut = false; // something was written below the last row
@@ -133,6 +142,10 @@ pub fn parse_ansi(text: &str, width: Option<u16>) -> (Vec<String>, Colors) {
     while i < chars.len() {
         let ch = chars[i];
         i += 1;
+        let cell = |ch: char| {
+            let (f, b) = (fg.rgb(bold), bg.rgb(blink));
+            if inverse { (ch, b, f) } else { (ch, f, b) }
+        };
         // an escape sequence: ESC [ digits ; ? and one letter
         let mut end = i + 1;
         while ch == '\x1b' && chars.get(i) == Some(&'[') && chars.get(end).is_some_and(|c| c.is_ascii_digit() || *c == ';' || *c == '?') {
@@ -148,8 +161,7 @@ pub fn parse_ansi(text: &str, width: Option<u16>) -> (Vec<String>, Colors) {
                         (r, c) = (r.saturating_add(1), 0);
                     }
                     if r < MAX_ROWS {
-                        let (f, b) = (fg.rgb(bold), bg.rgb(blink));
-                        grid.insert((r, c), if inverse { (ch, b, f) } else { (ch, f, b) });
+                        grid.insert((r, c), cell(ch));
                     } else {
                         cut = true; // not kept: a 4 MB file would hold hundreds of MB of cells nobody sees
                     }
@@ -224,8 +236,36 @@ pub fn parse_ansi(text: &str, width: Option<u16>) -> (Vec<String>, Colors) {
             }
             's' => saved = (r, c),
             'u' => (r, c) = saved,
+            'J' if args.first() == Some(&2) => {
+                let page = std::mem::take(&mut grid);
+                if !blank_page(&page) {
+                    cleared = Some((page, cut));
+                }
+                (cut, r, c) = (false, 0, 0); // as in DOS, the cursor goes home
+            }
+            'K' if r < MAX_ROWS => {
+                let span = match args.first() {
+                    None | Some(0) => c.min(width)..width,
+                    Some(1) => 0..(c + 1).min(width),
+                    Some(2) => 0..width,
+                    _ => 0..0,
+                };
+                let blank = cell(' ');
+                erase = erase.saturating_sub(span.len());
+                for x in if erase > 0 { span } else { 0..0 } {
+                    if blank.2 == VGA[0] {
+                        grid.remove(&(r, x));
+                    } else {
+                        grid.insert((r, x), blank); // a coloured background fills the line
+                    }
+                }
+            }
             _ => {}
         }
+    }
+    // a file that clears the screen at its end: show what was there before
+    if let Some(before) = cleared.filter(|_| !cut && blank_page(&grid)) {
+        (grid, cut) = before;
     }
     let mut widths: HashMap<usize, usize> = HashMap::new();
     for &(y, x) in grid.keys() {
@@ -376,6 +416,23 @@ mod tests {
         assert_eq!(parse_ansi("a\x1b\x07b\x1b[", None).0, ["ab["]); // a lone ESC is no sequence
         // a full row, then the cursor: DOS was in the next row already
         assert_eq!(parse_ansi("abcd\x1b[2Cx", Some(4)).0, ["abcd", "  x"]);
+    }
+
+    #[test]
+    fn ansi_clears_the_screen_and_lines() {
+        let lines = |text: &str| parse_ansi(text, None).0;
+        assert_eq!(lines("old\r\nold\x1b[2Jnew"), ["new"]); // the cursor goes home
+        assert_eq!(lines("art\x1b[2J"), ["art"]); // cleared at the very end: what was there before
+        assert_eq!(lines("art\x1b[2J \u{a0}\x1b[2J"), ["art"]);
+        assert_eq!(lines("old\x1b[J"), ["old"]);
+        assert_eq!(lines("abcdef\x1b[3D\x1b[K"), ["abc"]);
+        assert_eq!(lines("abcdef\x1b[3D\x1b[1K"), ["    ef"]);
+        assert_eq!(lines("abcdef\x1b[2Kx"), ["      x"]);
+        let (text, colors) = parse_ansi("ab\x1b[44m\x1b[K", Some(4)); // filled with the background
+        assert_eq!((text[0].as_str(), colors[0][3].1), ("ab  ", VGA[4]));
+        let start = std::time::Instant::now();
+        parse_ansi(&"\x1b[44m\x1b[K".repeat(100_000), Some(65535));
+        assert!(start.elapsed().as_secs() < 20);
     }
 
     #[test]
