@@ -10,6 +10,7 @@ use std::path::Path;
 pub const NFO_SUFFIXES: [&str; 4] = [".nfo", ".diz", ".ans", ".asc"];
 pub const ARCHIVES: [&str; 2] = [".zip", ".srr"];
 pub const MAX_MEMBER: u64 = 4 * 1024 * 1024; // largest NFO read; guards against zip bombs and videos dropped by mistake
+const MAX_SRR: u64 = 64 * 1024 * 1024; // an SRR stores proof pictures too; MAX_MEMBER holds for the NFO in it
 pub const MAX_ROWS: usize = 10000; // ANSI art ends here, so a bad file cannot make millions of lines
 pub const MAX_CELLS: usize = 2_000_000; // ANSI lines end here: a SAUCE width of 65535 times 10000 rows would fill the memory
 
@@ -403,8 +404,8 @@ pub fn read_member(path: &Path, member: Option<(usize, &str)>) -> Result<Opened,
         let data = read_up_to(zip.by_index(entries[index]).map_err(|e| e.to_string())?, MAX_MEMBER)?;
         (data, names, index)
     } else if low.ends_with(".srr") {
-        let data = read_file(path, MAX_MEMBER)?;
-        let files = srr_files(&data)?.into_iter();
+        let data = read_file(path, MAX_SRR)?;
+        let files = srr_files(&data)?.into_iter().filter(|f| f.1.len() as u64 <= MAX_MEMBER);
         let (names, files): (Vec<_>, Vec<_>) = nfos(files).into_iter().unzip();
         let index = pick(&names)?;
         (files[index].to_vec(), names, index)
@@ -591,6 +592,10 @@ mod tests {
         let dir = temp_dir("srr");
         std::fs::write(dir.join("Group-Release.srr"), &srr).unwrap();
         assert_eq!(read(&dir.join("Group-Release.srr")).unwrap(), (b"\xdb\xdb NFO".to_vec(), "Group-Release.srr › group-release.nfo".into()));
+        // a big proof picture in it is no reason to refuse the NFO
+        srr.splice(22..22, stored(b"proof.jpg", &vec![0; MAX_MEMBER as usize + 1]));
+        std::fs::write(dir.join("big.srr"), &srr).unwrap();
+        assert_eq!(read(&dir.join("big.srr")).unwrap().1, "big.srr › group-release.nfo");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
