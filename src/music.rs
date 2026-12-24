@@ -7,7 +7,7 @@ use rodio::Source;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What the player plays from a folder. Linux also knows .mptm and .opus (libopenmpt, GStreamer); rodio and
 /// xmrsplayer do not.
@@ -280,7 +280,8 @@ pub struct Player {
     fade_in: f32,
     off: Option<f32>,
     volume: f32,
-    errors: usize,
+    errors: usize,            // tracks in a row that failed or were over at once
+    started: Option<Instant>, // when the current track was loaded
     seed: u64,
     levels: Arc<Mutex<VecDeque<f32>>>,
     beat: Beat,
@@ -299,7 +300,7 @@ impl Player {
     fn with(out: rodio::Player, device: Option<rodio::MixerDeviceSink>) -> Self {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
         Player { _device: device, out, queue: Vec::new(), order: Vec::new(), current: None, length: None, playing: false, shuffle: true,
-            fade: true, fade_in: 1., off: None, volume: 0.6, errors: 0, seed, levels: Arc::default(), beat: Beat::new(), grids: grids() }
+            fade: true, fade_in: 1., off: None, volume: 0.6, errors: 0, started: None, seed, levels: Arc::default(), beat: Beat::new(), grids: grids() }
     }
 
     fn count(&self) -> usize {
@@ -352,14 +353,10 @@ impl Player {
             }).map_err(|e| e.to_string())
         };
         if loaded.is_err() {
-            // e.g. a file that is no music: skip it, but give up when nothing plays
-            self.errors += 1;
-            if self.errors >= self.count().max(3) {
-                self.stop(false);
-            }
+            self.errors += 1; // e.g. a file that is no music: skip it
             return None;
         }
-        self.errors = 0; // only failures in a row make the player give up
+        self.started = Some(Instant::now());
         let name = self.queue.get(track).map(|p| p.file_stem().unwrap_or_default().to_string_lossy().replace('_', " "));
         (self.current.replace(track) != Some(track)).then_some((track + 1, self.count(), name)) // one track on repeat is announced once
     }
@@ -378,7 +375,17 @@ impl Player {
                 return None;
             }
         }
-        let started = if self.out.empty() { self.next() } else { None };
+        let mut started = None;
+        if self.out.empty() {
+            if let Some(since) = self.started.take() {
+                self.errors = if since.elapsed().as_secs_f32() > 0.5 { 0 } else { self.errors + 1 };
+            }
+            if self.errors >= self.count().max(3) {
+                self.stop(false); // a row of tracks that failed or were over at once (empty files): nothing plays
+                return None;
+            }
+            started = self.next();
+        }
         let left = self.length.filter(|_| self.fade).map(|length| length - self.out.get_pos().as_secs_f32());
         self.out.set_volume(gain(self.volume, self.fade_in, left, self.off));
         started
@@ -406,7 +413,7 @@ impl Player {
             self.off.get_or_insert(1.);
             return;
         }
-        (self.playing, self.current, self.off, self.length) = (false, None, None, None);
+        (self.playing, self.current, self.off, self.length, self.started) = (false, None, None, None, None);
         self.out.skip_one(); // never more than one track is in it. Not clear(): that waits for the sound card
         self.levels.lock().unwrap().clear();
         self.beat = Beat::new();
@@ -551,6 +558,16 @@ mod tests {
         player.play(dir.to_str().unwrap(), true, 1., false);
         for _ in 0..5 {
             second(&mut player); // the track before is dropped as the sound card asks for more
+        }
+        assert!(!player.playing);
+        // nor does it jump from one empty track to the next for ever
+        std::fs::remove_file(dir.join("broken.ogg")).unwrap();
+        let empty = [&b"RIFF\x24\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0"[..], &44100u32.to_le_bytes(), &88200u32.to_le_bytes(), b"\x02\0\x10\0data\0\0\0\0"].concat();
+        std::fs::write(dir.join("empty.wav"), empty).unwrap();
+        player.play(dir.to_str().unwrap(), true, 1., false);
+        assert!(player.tick(0.).is_some()); // it loads, so it is announced
+        for _ in 0..8 {
+            second(&mut player);
         }
         assert!(!player.playing);
         std::fs::remove_dir_all(dir).unwrap();
