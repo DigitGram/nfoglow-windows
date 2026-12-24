@@ -46,7 +46,7 @@ Rust with egui; everything is in `src/`:
 | --- | --- |
 | `main.rs` | The window: loading, browsing, search, zoom, keys, menus, the look and its undo |
 | `core.rs` | Settings file, look codes, themes and palettes, the block-character table |
-| `decode.rs` | Bytes to text: CP437 and UTF-8, broken encodings, ANSI, ZIP and `.srr` |
+| `decode.rs` | Bytes to text: CP437, UTF-8 and UTF-16, broken encodings, ANSI, ZIP and `.srr` |
 | `page.rs` | The page: lines, links, blocks of art, search matches, the selection |
 | `view.rs` | Drawing the page: blocks, glow, colour ramp and the effects on the art |
 | `smooth.rs` | Smooth edges for the block art (Scale2x, blur, steep cut) |

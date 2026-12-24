@@ -28,7 +28,8 @@ fn latin1(data: &[u8]) -> String {
 }
 
 /// bytes -> (text, encoding label, SAUCE width).
-/// Auto: UTF-8 when the bytes are valid UTF-8, else CP437 (the NFO standard).
+/// Auto: UTF-16 with its mark at the start ("Unicode" in the old Windows Notepad), UTF-8 when the bytes are valid
+/// UTF-8, else CP437 (the NFO standard).
 pub fn decode(mut data: &[u8], enc: &str) -> (String, &'static str, Option<u16>) {
     let mut width = None;
     if data.len() >= 128 && data[data.len() - 128..].starts_with(b"SAUCE00") {
@@ -37,6 +38,20 @@ pub fn decode(mut data: &[u8], enc: &str) -> (String, &'static str, Option<u16>)
         data = &data[..data.len() - 128];
         if let Some(cut) = data.iter().rposition(|&b| b == 0x1a) {
             data = &data[..cut]; // EOF marker; only SAUCE comments follow it
+        }
+    }
+    if enc == "auto" && data.contains(&0) {
+        // a NUL byte: not just two CP437 characters that look like the mark
+        let unit: Option<fn([u8; 2]) -> u16> = match data {
+            [0xff, 0xfe, ..] => Some(u16::from_le_bytes),
+            [0xfe, 0xff, ..] => Some(u16::from_be_bytes),
+            _ => None,
+        };
+        if let Some(unit) = unit {
+            let pairs = data[2..].chunks_exact(2);
+            let half = (!pairs.remainder().is_empty()).then_some(char::REPLACEMENT_CHARACTER); // a cut-off file
+            let text = char::decode_utf16(pairs.map(|p| unit([p[0], p[1]]))).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER));
+            return (text.chain(half).collect(), "UTF-16", width);
         }
     }
     while let [rest @ .., 0x1a] = data {
@@ -389,6 +404,10 @@ mod tests {
         assert_eq!(decode(b"\x9b\xe4", "cp850"), ("øõ".into(), "CP850", None));
         assert_eq!(decode(b"\xe4", "latin-1"), ("ä".into(), "Latin-1", None));
         assert_eq!(decode(b"a\xffb", "utf-8"), ("a\u{fffd}b".into(), "UTF-8", None));
+        // UTF-16, as the old Notepad saved "Unicode": both byte orders, and a cut-off file
+        assert_eq!(decode(b"\xff\xfeh\0\x88\x25", "auto"), ("h█".into(), "UTF-16", None));
+        assert_eq!(decode(b"\xfe\xff\0h\x25", "auto"), ("h\u{fffd}".into(), "UTF-16", None));
+        assert_eq!(decode(b"\xff\xfe\xdb", "auto").1, "CP437"); // no NUL byte: art that starts like the mark
     }
 
     fn sauce(width: u16) -> Vec<u8> {
