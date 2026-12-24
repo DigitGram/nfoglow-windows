@@ -211,7 +211,12 @@ pub fn parse_ansi(text: &str, width: Option<u16>) -> (Vec<String>, Colors) {
             }
             'A' => r = r.saturating_sub(n),
             'B' => r = r.saturating_add(n),
-            'C' => c = (width - 1).min(c + n),
+            'C' => {
+                if c >= width {
+                    (r, c) = (r.saturating_add(1), 0); // the row is full: DOS was in the next one already
+                }
+                c = (width - 1).min(c + n);
+            }
             'D' => c = c.saturating_sub(n),
             'H' | 'f' => {
                 r = args.first().map_or(0, |a| a.saturating_sub(1));
@@ -369,6 +374,8 @@ mod tests {
         assert_eq!(parse_ansi("\x1b[7mX\x1b[mY\x1b[38;5;196mZ", None).1[0], [(VGA[0], VGA[7]), (VGA[7], VGA[0]), ([255, 0, 0], VGA[0])]);
         assert_eq!(parse_ansi("ab\x1b[sX\x1b[1;1HY\x1b[uZ\x1b[?25l", None).0, ["YbZ"]); // Z lands on the saved place of X
         assert_eq!(parse_ansi("a\x1b\x07b\x1b[", None).0, ["ab["]); // a lone ESC is no sequence
+        // a full row, then the cursor: DOS was in the next row already
+        assert_eq!(parse_ansi("abcd\x1b[2Cx", Some(4)).0, ["abcd", "  x"]);
     }
 
     #[test]
