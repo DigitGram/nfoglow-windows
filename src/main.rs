@@ -553,11 +553,12 @@ impl App {
             failed = true;
         }
         let files = self.siblings.clone();
-        let here = files.iter().position(|p| Some(p) == self.path.as_ref());
-        if let Some(next) = here.and_then(|i| files.get(i.checked_add_signed(step)?)) {
-            if let Some(file) = self.open(ctx, next, None, failed) {
-                self.show(ctx, next, file, false, true);
+        let Some(here) = files.iter().position(|p| Some(p) == self.path.as_ref()) else { return };
+        for i in after(here, files.len()) {
+            if let Some(file) = self.open(ctx, &files[i], None, failed) {
+                return self.show(ctx, &files[i], file, false, true);
             }
+            failed = true;
         }
     }
 
