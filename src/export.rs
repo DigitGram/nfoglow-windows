@@ -5,10 +5,12 @@
 //! still at its first moment: colour cycling, the stars, the wobble. As in NfoGlow for Linux: the text glow and the
 //! tube's colour mask are there; no sparkle, gleam or colour fringe.
 use crate::core::{self, Cfg, Rgb, Theme};
+use crate::decode::{ARCHIVES, NFO_SUFFIXES};
 use crate::page::Page;
 use crate::view::{self, Bands};
 use eframe::egui::{self, FontId, Rect};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
+use std::path::Path;
 
 pub const MAX_PNG: usize = 32767; // many programs cannot open a wider or higher image
 const MAX_PIXELS: usize = 150_000_000; // about 450 MB while it is made
@@ -259,17 +261,38 @@ pub fn pdf(pic: &Picture) -> Vec<u8> {
     out
 }
 
-/// Save the picture: a PDF when the path ends in .pdf, else a PNG.
-pub fn save(pic: &Picture, path: &std::path::Path) -> Result<(), String> {
-    let text = |e: &dyn std::fmt::Display| e.to_string();
-    let file = std::fs::File::create(path).map_err(|e| text(&e))?;
-    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
-        return std::io::BufWriter::new(file).write_all(&pdf(pic)).map_err(|e| text(&e));
-    }
-    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), pic.w as u32, pic.h as u32);
+fn png(pic: &Picture) -> Result<Vec<u8>, png::EncodingError> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, pic.w as u32, pic.h as u32);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
-    encoder.write_header().and_then(|mut writer| writer.write_image_data(&pic.rgb)).map_err(|e| text(&e))
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&pic.rgb)?;
+    writer.finish()?;
+    Ok(out)
+}
+
+/// Whether an export to path would replace the open file (source), an NFO, a text or an archive with a picture.
+pub fn would_overwrite(path: &Path, source: &Path) -> bool {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()); // through links
+    let (path, name) = (real(path), real(path).to_string_lossy().to_lowercase());
+    path == real(source) || NFO_SUFFIXES.iter().chain(&ARCHIVES).chain(&[".txt"]).any(|s| name.ends_with(s))
+}
+
+/// Save the picture: a PDF when the path ends in .pdf, else a PNG. It is written to a second file first, so that a full
+/// disk leaves an older picture as it was.
+pub fn save(pic: &Picture, path: &Path) -> Result<(), String> {
+    let data = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) { pdf(pic) } else { png(pic).map_err(|e| e.to_string())? };
+    let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf()); // a link stays one
+    let part = real.with_file_name(format!(".nfoglow-{}.part", std::process::id()));
+    let done = match std::fs::File::create(&part) {
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => std::fs::write(&real, &data), // a folder that takes no new files
+        file => file.and_then(|mut f| f.write_all(&data)).and_then(|_| std::fs::rename(&part, &real)),
+    };
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    done.map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -371,6 +394,13 @@ mod tests {
             assert!(file[offset..].starts_with(format!("{} 0 obj\n", i + 1).as_bytes()), "{line}");
         }
         assert!(save(&pic, &dir.join("missing/a.png")).is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2); // no half-written file stays behind
+        // never over the open file, nor over another NFO, text or archive
+        std::fs::write(dir.join("open.x"), "").unwrap();
+        let open = dir.join("open.x");
+        for (name, refused) in [("a.png", false), ("new.pdf", false), ("open.x", true), ("b.NFO", true), ("c.zip", true), ("d.txt", true)] {
+            assert_eq!(would_overwrite(&dir.join(name), &open), refused, "{name}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -164,14 +164,15 @@ under Settings → General → Remember recent files; that also clears the list.
 
 ```
 nfoglow FILE                        open a file
-nfoglow --export FILE OUT.png       save FILE as an image, in the look of your settings, without a window
+nfoglow --export FILE OUT.png       save FILE as an image, with the look and encoding from your settings, without a window
 nfoglow --export FILE OUT.pdf       or as a PDF
 ```
 
 `nfoglow.exe` is in the folder you installed to (for "Only for me": `%LOCALAPPDATA%\Programs\NfoGlow`).
 
 Exporting needs no window, so it works in a script. In the window, a page too long for a PNG (over 32767 pixels) is
-refused with a hint to save a PDF instead.
+refused with a hint to save a PDF instead. An export never overwrites the open file or any `.nfo`, `.diz`, `.ans`,
+`.asc`, `.txt`, `.zip` or `.srr` file.
 
 ## Differences from NfoGlow for Linux
 

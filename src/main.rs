@@ -117,6 +117,7 @@ struct App {
     saved_look: Option<core::Cfg>, // the look in the settings while another one is tried in the sidebar
     last_change: (String, f64),
     shortcuts: bool, // the keyboard shortcuts window is open
+    ask_name: Option<&'static str>, // an export would have replaced an NFO: ask for another name (the suffix)
     stamp: Option<(Option<std::time::SystemTime>, u64)>, // when the open file was written and how big it was
     stamp_seen: Option<(Option<std::time::SystemTime>, u64)>, // a change seen once: read when it holds still
     next_look: f64, // when to look at the file again
@@ -571,6 +572,10 @@ impl App {
         let kind = if suffix == ".pdf" { "PDF" } else { "PNG" };
         let dialog = rfd::FileDialog::new().add_filter(kind, &[&suffix[1..]]).set_file_name(format!("{stem}{suffix}"));
         let Some(path) = dialog.save_file() else { return };
+        if self.path.as_ref().is_some_and(|open| export::would_overwrite(&path, open)) {
+            self.ask_name = Some(if suffix == ".pdf" { ".pdf" } else { ".png" });
+            return;
+        }
         let font = FontId::monospace(BASE_PX * self.zoom as f32 / 100.);
         let theme = core::theme_colors(&self.cfg);
         let made = export::render(ctx, &self.page, &self.cfg, &theme, &font, self.cell.0, self.cell.1, self.text_only);
@@ -583,6 +588,32 @@ impl App {
                 }
             }
             Err(size) => self.toast(ctx, tr("Could not save the image: {error}").replace("{error}", &size), 5.),
+        }
+    }
+
+    /// Nothing was saved, and the way on is another name: so a question, not a note that goes away.
+    fn other_name_window(&mut self, ctx: &egui::Context) {
+        let Some(suffix) = self.ask_name else { return };
+        let mut again = false;
+        let modal = egui::Modal::new(egui::Id::new("other-name")).show(ctx, |ui| {
+            ui.set_width(420.);
+            ui.label(RichText::new(tr("Not saved")).size(18.).strong());
+            ui.add_space(8.);
+            ui.add(egui::Label::new(tr("An export cannot replace NFO, text or archive files. Choose a name ending in .png or .pdf.")).wrap());
+            ui.add_space(12.);
+            ui.horizontal(|ui| {
+                if ui.button(tr("Cancel")).clicked() {
+                    self.ask_name = None;
+                }
+                let text = RichText::new(tr("Choose another name")).color(if ui.visuals().dark_mode { Color32::BLACK } else { Color32::WHITE });
+                again = ui.add(egui::Button::new(text).fill(ui::accent(ui))).clicked();
+            });
+        });
+        if again || modal.should_close() {
+            self.ask_name = None;
+        }
+        if again {
+            self.export(ctx, suffix);
         }
     }
 
@@ -1277,6 +1308,7 @@ impl eframe::App for App {
         self.keys(&ctx);
         self.watch(&ctx);
         self.shortcuts_window(&ctx);
+        self.other_name_window(&ctx);
         self.music_frame(&ctx);
         self.settings_window(&ctx);
         self.about_window(&ctx);
@@ -1482,6 +1514,9 @@ fn main() -> eframe::Result {
             let font = FontId::monospace(BASE_PX * cfg["zoom"].as_i64().unwrap_or(100) as f32 / 100.);
             let (cw, ch) = ctx.fonts_mut(|f| (f.glyph_width(&font, 'M'), f.row_height(&font).ceil()));
             let done = decode::read(Path::new(from)).and_then(|(data, _)| {
+                if export::would_overwrite(Path::new(to), Path::new(from)) {
+                    return Err(format!("{to}: an export cannot replace an NFO, text or archive file; use a name ending in .png or .pdf"));
+                }
                 let page = Page::fill(&data, cfg["encoding"].as_str().unwrap(), false);
                 let pic = export::render(&ctx, &page, &cfg, &core::theme_colors(&cfg), &font, cw, ch, false)?;
                 export::save(&pic, Path::new(to))
@@ -1553,6 +1588,7 @@ fn main() -> eframe::Result {
                 saved_look: None,
                 last_change: (String::new(), -9.),
                 shortcuts: false,
+                ask_name: None,
                 stamp: None,
                 stamp_seen: None,
                 next_look: 0.,

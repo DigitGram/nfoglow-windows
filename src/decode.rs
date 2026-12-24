@@ -8,6 +8,7 @@ use std::io::Read;
 use std::path::Path;
 
 pub const NFO_SUFFIXES: [&str; 4] = [".nfo", ".diz", ".ans", ".asc"];
+pub const ARCHIVES: [&str; 2] = [".zip", ".srr"];
 pub const MAX_MEMBER: u64 = 4 * 1024 * 1024; // largest NFO read; guards against zip bombs and videos dropped by mistake
 pub const MAX_ROWS: usize = 10000; // ANSI art ends here, so a bad file cannot make millions of lines
 pub const MAX_CELLS: usize = 2_000_000; // ANSI lines end here: a SAUCE width of 65535 times 10000 rows would fill the memory
