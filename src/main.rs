@@ -1162,7 +1162,7 @@ impl App {
                 let (r, c) = grid.cell_at(pos);
                 (r.min(rows.saturating_sub(1)), c)
             };
-            let link = response.hover_pos().map(cell).and_then(|(r, c)| self.page.link_at(r, c).map(String::from));
+            let link = response.hover_pos().and_then(|pos| view::link_under(&ctx, &self.page, &theme, &font, grid, pos));
             if response.hovered() {
                 ctx.set_cursor_icon(if link.is_some() { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Text });
             }

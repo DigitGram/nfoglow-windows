@@ -203,6 +203,16 @@ pub fn text_x(row: &egui::Galley, c: usize) -> f32 {
     row.pos_from_cursor(egui::text::CCursor::new(c)).left()
 }
 
+/// The address drawn right under a point, not the one of the nearest character: else a click on the empty space beside a
+/// link opens it.
+pub fn link_under(ctx: &egui::Context, page: &Page, theme: &Theme, font: &FontId, g: Grid, pos: Pos2) -> Option<String> {
+    let r = ((pos.y - g.origin.y) / g.ch).floor();
+    let links = page.links.get(r as usize).filter(|links| r >= 0. && !links.is_empty())?;
+    let row = ctx.fonts_mut(|f| f.layout_job(row_text(page, r as usize, theme, font)));
+    let x = pos.x - g.x(0.);
+    links.iter().find(|l| (text_x(&row, l.0)..text_x(&row, l.1)).contains(&x)).map(|l| l.2.clone())
+}
+
 /// What moves, for one frame.
 pub struct Fx {
     pub t: f32,             // the animation clock, in seconds
