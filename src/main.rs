@@ -774,7 +774,7 @@ impl App {
         // the positions as the view lays them out: one and a half rows above, two columns left of the page
         let Some(&(r, a, _)) = self.page.matches.get(self.page.current) else { return };
         let (cw, ch) = self.cell;
-        let pos = Vec2::new((a as f32 + 2.) * cw, (r as f32 + 1.5) * ch);
+        let pos = Vec2::new((self.page.column(r, a) as f32 + 2.) * cw, (r as f32 + 1.5) * ch);
         let mut to = self.offset;
         for axis in 0..2 {
             if !(self.offset[axis]..=self.offset[axis] + self.visible[axis] - ch).contains(&pos[axis]) {
@@ -1303,10 +1303,7 @@ impl App {
             let rows = self.page.lines.len();
             let lo = (((visible.top() - pad.y) / ch).floor().max(0.) as usize).min(rows);
             let hi = (((visible.bottom() - pad.y) / ch).ceil().max(0.) as usize).min(rows);
-            let cell = |pos: Pos2| {
-                let (r, c) = grid.cell_at(pos);
-                (r.min(rows.saturating_sub(1)), c)
-            };
+            let cell = |pos: Pos2| view::cell_at(&ctx, &self.page, &theme, &font, grid, pos);
             let link = response.hover_pos().and_then(|pos| view::link_under(&ctx, &self.page, &theme, &font, grid, pos));
             if response.hovered() {
                 ctx.set_cursor_icon(if link.is_some() { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Text });

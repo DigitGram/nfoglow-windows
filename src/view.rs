@@ -3,7 +3,7 @@
 //! Drawing the page: ANSI backgrounds, the glow (baked once into small images), the blocks as exact rectangles with
 //! their colour ramp, selection and search matches, the text, and the CRT look over it all.
 use crate::core::{self, Cfg, Rgb, Theme};
-use crate::page::{Cell, Page};
+use crate::page::{accent, Cell, Page};
 use crate::smooth;
 use eframe::egui::{self, text::LayoutJob, Color32, FontId, Mesh, Pos2, Rect, Stroke, TextFormat, TextureHandle, TextureOptions, Vec2};
 
@@ -29,9 +29,6 @@ impl Grid {
     }
     pub fn y(&self, r: f32) -> f32 {
         self.snap(self.origin.y + r * self.ch)
-    }
-    pub fn cell_at(&self, pos: Pos2) -> Cell {
-        (((pos.y - self.origin.y) / self.ch).max(0.) as usize, ((pos.x - self.origin.x) / self.cw).max(0.) as usize)
     }
     fn cells(&self, r: usize, a: usize, b: usize) -> Rect {
         Rect::from_min_max(Pos2::new(self.x(a as f32), self.y(r as f32)), Pos2::new(self.x(b as f32), self.y(r as f32 + 1.)))
@@ -201,6 +198,52 @@ pub fn row_text(page: &Page, r: usize, theme: &Theme, font: &FontId) -> LayoutJo
 /// Where character c of a row laid out from row_text starts: Chinese, Japanese and Korean ones are wider than a cell.
 pub fn text_x(row: &egui::Galley, c: usize) -> f32 {
     row.pos_from_cursor(egui::text::CCursor::new(c)).left()
+}
+
+/// Where character c of a line is drawn, from left to right, with the accents after it: blocks always by columns, the
+/// rest as laid out. Past the end of the line, where a selection may go on, there are only columns.
+fn span(row: &egui::Galley, line: &[char], c: usize, cw: f32) -> (f32, f32) {
+    match line.get(c) {
+        Some(&ch) if core::block(ch).is_some() => (c as f32 * cw, (c + 1) as f32 * cw),
+        Some(_) => (text_x(row, c), text_x(row, c + 1 + line[c + 1..].iter().take_while(|&&ch| accent(ch)).count())),
+        None => {
+            let x = text_x(row, line.len()) + (c - line.len()) as f32 * cw;
+            (x, x + cw)
+        }
+    }
+}
+
+/// The parts of a row that characters a..b cover, joined, so that none is drawn twice. An accent belongs to its letter.
+fn spans(row: &egui::Galley, line: &[char], a: usize, b: usize, cw: f32) -> Vec<(f32, f32)> {
+    let is_accent = |c: usize| line.get(c).is_some_and(|&ch| accent(ch));
+    let a = (0..=a).rev().find(|&c| !is_accent(c)).unwrap_or(0);
+    let mut all: Vec<_> = (a..b).filter(|&c| !is_accent(c)).map(|c| span(row, line, c, cw)).collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    all.dedup_by(|next, last| {
+        let joined = next.0 <= last.1 + 1.; // the text is laid out in whole pixels, the blocks are not
+        last.1 = if joined { last.1.max(next.1) } else { last.1 };
+        joined
+    });
+    all
+}
+
+/// The character under a point, for the selection: the first or last row above or below the page, the nearest character
+/// between two.
+pub fn cell_at(ctx: &egui::Context, page: &Page, theme: &Theme, font: &FontId, g: Grid, pos: Pos2) -> Cell {
+    let r = (((pos.y - g.origin.y) / g.ch).max(0.) as usize).min(page.lines.len().saturating_sub(1));
+    let Some(line) = page.lines.get(r) else { return (0, 0) };
+    let x = (pos.x - g.x(0.)).max(0.);
+    let row = ctx.fonts_mut(|f| f.layout_job(row_text(page, r, theme, font)));
+    let (mut best, mut near, mut end) = (0, f32::INFINITY, 0f32);
+    for c in (0..line.len()).filter(|&c| !accent(line[c])) {
+        let (left, right) = span(&row, line, c, g.cw);
+        let off = if x < left { left - x } else if x < right { -1. } else { x - right };
+        if off < near && left < right {
+            (best, near) = (c, off);
+        }
+        end = end.max(right);
+    }
+    (r, if x < end { best } else { line.len() + ((x - end) / g.cw) as usize })
 }
 
 /// The address drawn right under a point, not the one of the nearest character: else a click on the empty space beside a
@@ -529,12 +572,18 @@ pub fn paint(painter: &egui::Painter, cache: &mut Cache, page: &Page, page_id: u
         }
         texts.push((Pos2::new(g.x(0.), g.y(r as f32)), ctx.fonts_mut(|f| f.layout_job(row_text(page, r, theme, font)))));
     }
+    let mut mark = |r: usize, a: usize, b: usize, color: Color32| {
+        let x = |x: f32| g.snap(g.x(0.) + x);
+        for (left, right) in spans(&texts[r - lo].1, &page.lines[r], a, b, g.cw) {
+            marks.add_colored_rect(Rect::from_min_max(Pos2::new(x(left), g.y(r as f32)), Pos2::new(x(right), g.y(r as f32 + 1.))), color);
+        }
+    };
     for (r, a, b) in page.selection_rows(lo, hi, cfg["copy_text_only"] == true) {
-        marks.add_colored_rect(g.cells(r, a, b), rgb(theme.link).gamma_multiply(0.35));
+        mark(r, a, b, rgb(theme.link).gamma_multiply(0.35));
     }
     for (i, &(r, a, b)) in page.matches.iter().enumerate().filter(|(_, m)| (lo..hi).contains(&m.0)) {
         let current = i == page.current;
-        marks.add_colored_rect(g.cells(r, a, b), Color32::from_rgb(255, if current { 140 } else { 215 }, 30).gamma_multiply(if current { 0.75 } else { 0.45 }));
+        mark(r, a, b, Color32::from_rgb(255, if current { 140 } else { 215 }, 30).gamma_multiply(if current { 0.75 } else { 0.45 }));
     }
     painter.add(under);
     let clip = painter.clip_rect();
@@ -744,5 +793,42 @@ mod tests {
         }
         assert!((0..40).any(|i| neon_slice(i, 0.5) == 1.) && (0..40).any(|i| neon_slice(i, 0.5) == 0.)); // each its own start
         assert!((0..1000).all(|i| (0. ..1.).contains(&hash(&[i as f64, 3.]))));
+    }
+
+    #[test]
+    fn marks_and_the_pointer_follow_wide_characters() {
+        // a tab stands in for a wide character: the DOS font has none
+        let ctx = crate::export::tests::context();
+        let (font, theme) = (FontId::monospace(16.), core::theme_colors(&core::defaults()));
+        let page = Page::new(vec!["a\tbc".into(), String::new()], None, String::new());
+        let row = ctx.fonts_mut(|f| f.layout_job(row_text(&page, 0, &theme, &font)));
+        let cw = ctx.fonts_mut(|f| f.glyph_width(&font, 'M'));
+        assert!(text_x(&row, 2) > 3. * cw);
+        let g = Grid { origin: Pos2::new(10., 20.), cw, ch: 16., ppp: 1. };
+        let at = |x: f32, y: f32| cell_at(&ctx, &page, &theme, &font, g, Pos2::new(10. + x, 20. + y));
+        for c in 0..4 {
+            let (from, to) = (text_x(&row, c), text_x(&row, c + 1));
+            assert_eq!([at(from + 1., 1.), at(to - 1., 1.)], [(0, c); 2]);
+        }
+        let end = text_x(&row, 4);
+        assert_eq!(spans(&row, &page.lines[0], 2, 6, cw), [(text_x(&row, 2), end + 2. * cw)]);
+        assert_eq!([at(end + 2.5 * cw, 1.), at(-5., -5.), at(1.5 * cw, 99.)], [(0, 6), (0, 0), (1, 1)]); // beside, above and below
+        assert_eq!(cell_at(&ctx, &Page::default(), &theme, &font, g, Pos2::ZERO), (0, 0));
+        // blocks stay in their columns, whatever the text before them does
+        let page = Page::new(vec!["\t\t██ x".into()], None, String::new());
+        let row = ctx.fonts_mut(|f| f.layout_job(row_text(&page, 0, &theme, &font)));
+        assert_eq!(spans(&row, &page.lines[0], 2, 4, cw), [(2. * cw, 4. * cw)]);
+        assert_eq!(spans(&row, &page.lines[0], 2, 6, cw), [(2. * cw, 4. * cw), (text_x(&row, 4), text_x(&row, 6))]);
+        assert_eq!(cell_at(&ctx, &page, &theme, &font, g, Pos2::new(10. + text_x(&row, 5) + 1., 21.)), (0, 5));
+        // a font whose cell is no whole number of pixels leaves no gap between text and blocks
+        let page = Page::new(vec!["abc█".into()], None, String::new());
+        let row = ctx.fonts_mut(|f| f.layout_job(row_text(&page, 0, &theme, &font)));
+        assert_eq!(spans(&row, &page.lines[0], 0, 4, cw + 0.2).len(), 1);
+        // a letter and its accents are one, whichever of them is marked
+        let page = Page::new(vec!["ax\u{323}\u{301}b".into()], None, String::new());
+        let row = ctx.fonts_mut(|f| f.layout_job(row_text(&page, 0, &theme, &font)));
+        let letter = [(text_x(&row, 1), text_x(&row, 4))];
+        assert_eq!([(1, 2), (2, 3), (3, 4), (1, 4)].map(|(a, b)| spans(&row, &page.lines[0], a, b, cw)), [letter; 4]);
+        assert_eq!(cell_at(&ctx, &page, &theme, &font, g, Pos2::new(10. + letter[0].1 - 1., 21.)), (0, 1));
     }
 }

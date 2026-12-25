@@ -31,6 +31,11 @@ fn wide(ch: char) -> bool {
     !ch.is_ascii() && ch.width() == Some(2)
 }
 
+/// A character drawn over the one before it.
+pub fn accent(ch: char) -> bool {
+    ch.width() == Some(0)
+}
+
 /// The length of a web or e-mail address without the punctuation after it; a ")" that closes a "(" of the address stays.
 fn address(found: &[char]) -> usize {
     let count = |c: char| found.iter().filter(|f| **f == c).count();
@@ -147,6 +152,19 @@ impl Page {
         Page::new(if text_only { plain_lines(&clean_text(&rows(), false)) } else { lines }, None, label.into())
     }
 
+    /// The column of character c of row r: two for each Chinese, Japanese or Korean character before it, none for an accent.
+    pub fn column(&self, r: usize, c: usize) -> usize {
+        self.lines[r][..c].iter().map(|&c| if wide(c) { 2 } else { usize::from(!accent(c)) }).sum()
+    }
+
+    /// The first and the last marked cell, the last one with the accents that are characters of their own.
+    fn marked(&self) -> Option<(Cell, Cell)> {
+        let (a, b) = self.sel?;
+        let (r, c) = a.max(b);
+        let accents = self.lines.get(r).map_or(0, |l| l.iter().skip(c + 1).take_while(|&&c| accent(c)).count());
+        Some((a.min(b), (r, c + accents)))
+    }
+
     pub fn link_at(&self, r: usize, c: usize) -> Option<&str> {
         self.links.get(r)?.iter().find(|l| l.0 <= c && c < l.1).map(|l| l.2.as_str())
     }
@@ -164,9 +182,8 @@ impl Page {
     }
 
     pub fn selected_text(&self, text_only: bool) -> String {
-        let Some((a, b)) = self.sel else { return String::new() };
-        let ((r0, c0), (r1, c1)) = (a.min(b), a.max(b));
-        let parts: Vec<String> = (r0..=r1.min(self.lines.len().saturating_sub(1)))
+        let Some(((r0, c0), (r1, c1))) = self.marked() else { return String::new() };
+        let parts: Vec<String> = (r0..(r1 + 1).min(self.lines.len()))
             .map(|r| {
                 let line = &self.lines[r];
                 let (from, to) = (if r == r0 { c0 } else { 0 }, if r == r1 { c1 + 1 } else { line.len() });
@@ -195,8 +212,7 @@ impl Page {
 
     /// The marked cells of rows lo..hi as (row, a, b): with "copy text only" just what gets copied.
     pub fn selection_rows(&self, lo: usize, hi: usize, text_only: bool) -> Vec<(usize, usize, usize)> {
-        let Some((a, b)) = self.sel else { return Vec::new() };
-        let ((r0, c0), (r1, c1)) = (a.min(b), a.max(b));
+        let Some(((r0, c0), (r1, c1))) = self.marked() else { return Vec::new() };
         let mut out = Vec::new();
         for r in lo.max(r0)..hi.min(r1 + 1).min(self.lines.len()) {
             let line = &self.lines[r];
@@ -260,6 +276,16 @@ mod tests {
         let mut turkish = page("İİ title");
         turkish.find("title");
         assert_eq!(turkish.matches, [(0, 3, 8)]);
+        assert_eq!((page("aテスト b").column(0, 4), page("abc").column(0, 3)), (7, 3)); // wide characters count twice
+        let mut accents = page("cafe\u{301} x");
+        assert_eq!(accents.column(0, 6), 5);
+        accents.sel = Some(((0, 0), (0, 3))); // marked up to the e: its accent goes with it
+        assert_eq!((accents.selected_text(false).as_str(), accents.selection_rows(0, 1, false)), ("cafe\u{301}", vec![(0, 0, 5)]));
+        accents.sel = Some(((0, 5), (9, 2))); // the file got shorter during a drag
+        assert_eq!((accents.selected_text(false).as_str(), accents.selection_rows(0, 1, false)), (" x", vec![(0, 5, 7)]));
+        let mut empty = Page::default();
+        empty.sel = Some(((0, 0), (0, 0))); // dragging over an empty page
+        assert!(empty.selected_text(false).is_empty() && empty.selection_rows(0, 0, false).is_empty());
         assert_eq!(Page::fill("██ ║ Title: x ║\n▓▓▓\n   more".as_bytes(), "auto", true).text(), ["Title: x", "", "more"]);
         assert_eq!((page("日本語 x").cols, page("한 x").east_asian(), page("漢かな").east_asian(), page("漢").east_asian()), (8, Some('한'), Some('か'), Some('漢')));
         assert_eq!(page("██ ║ é").east_asian(), None);

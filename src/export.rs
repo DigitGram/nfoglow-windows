@@ -297,10 +297,11 @@ pub fn save(pic: &Picture, path: &Path) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn context() -> egui::Context {
+    /// egui with the DOS font.
+    pub fn context() -> egui::Context {
         let ctx = egui::Context::default();
         let mut fonts = egui::FontDefinitions::empty();
         fonts.font_data.insert("dos".into(), egui::FontData::from_static(include_bytes!("../assets/PxPlus_IBM_VGA_8x16.ttf")).into());
