@@ -787,9 +787,15 @@ impl App {
     // ------------------------------------------------------------ keys
 
     fn keys(&mut self, ctx: &egui::Context) {
-        let typing = ctx.egui_wants_keyboard_input();
         let hit = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
         let ctrl = Modifiers::COMMAND;
+        if hit(ctrl, Key::W) || hit(ctrl, Key::Q) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close); // one window: closing it quits
+        }
+        if self.shortcuts || self.ask_name.is_some() {
+            return; // a window lies over the page: the keys are for it, Escape closes it
+        }
+        let typing = ctx.egui_wants_keyboard_input();
         if hit(ctrl, Key::O) {
             self.open_dialog(ctx);
         }
@@ -829,9 +835,6 @@ impl App {
         if hit(Modifiers::NONE, Key::F5) || hit(ctrl, Key::R) {
             self.reread(ctx);
         }
-        if hit(ctrl, Key::W) || hit(ctrl, Key::Q) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close); // one window: closing it quits
-        }
         // Ctrl and ? (with Shift on most keyboards, so the modifiers are not matched exactly)
         if ctx.input_mut(|i| {
             let at = i.events.iter().position(|e| matches!(e, egui::Event::Key { key: Key::Questionmark, pressed: true, modifiers, .. } if modifiers.command));
@@ -842,7 +845,8 @@ impl App {
         if hit(Modifiers::NONE, Key::F9) {
             self.change(ctx, "sidebar", json!(self.cfg["sidebar"] != true));
         }
-        if hit(Modifiers::NONE, Key::Escape) && self.search.take().is_some() {
+        if self.search.is_some() && hit(Modifiers::NONE, Key::Escape) {
+            self.search = None;
             self.page.find("");
         }
         for event in ctx.input(|i| i.events.clone()) {
@@ -1429,7 +1433,8 @@ impl eframe::App for App {
         if std::mem::take(&mut self.new_fonts) {
             self.page_id += 1; // they are there from this frame on
         }
-        if let Some(path) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone())) {
+        let dropped = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()));
+        if let Some(path) = dropped.filter(|_| self.ask_name.is_none()) { // else the question would be about another NFO
             self.load(&ctx, &path, true);
         }
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
@@ -1747,14 +1752,14 @@ mod tests {
     }
 
     /// One frame of the keys and the windows over the page, at a time in seconds.
-    fn frame(ctx: &egui::Context, app: &mut App, time: f64, events: Vec<egui::Event>) {
+    fn frame(ctx: &egui::Context, app: &mut App, time: f64, events: Vec<egui::Event>) -> egui::FullOutput {
         let input = egui::RawInput { time: Some(time), events, ..Default::default() };
-        let _ = ctx.run_ui(input, |ui| {
+        ctx.run_ui(input, |ui| {
             let ctx = ui.ctx().clone();
             app.keys(&ctx);
             app.shortcuts_window(&ctx);
             app.other_name_window(&ctx);
-        });
+        })
     }
 
     fn press(key: Key, modifiers: Modifiers) -> Vec<egui::Event> {
@@ -1784,6 +1789,33 @@ mod tests {
         // the damaged one is skipped with a message; after the last file nothing changes; back: the first NFO of the archive
         assert_eq!(seen, ["b.srr › 1.nfo", "b.srr › 2.nfo", "d.nfo", "d.nfo", "b.srr › 1.nfo"]);
         assert!(app.toast.is_some_and(|t| t.0.contains("c.srr")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn keys_do_not_reach_the_page_behind_a_window() {
+        let dir = temp_dir("modal");
+        for name in ["a.nfo", "b.nfo"] {
+            std::fs::write(dir.join(name), name).unwrap();
+        }
+        let (ctx, mut app) = app();
+        app.load(&ctx, &dir.join("a.nfo"), false);
+        (app.ask_name, app.search) = (Some(".png"), Some("a".into()));
+        frame(&ctx, &mut app, 0., vec![]);
+        frame(&ctx, &mut app, 1., press(Key::ArrowRight, Modifiers::NONE));
+        assert!(app.name == "a.nfo" && app.ask_name.is_some());
+        frame(&ctx, &mut app, 2., press(Key::Escape, Modifiers::NONE)); // closes the window, then the search
+        assert!(app.ask_name.is_none() && app.search.is_some());
+        frame(&ctx, &mut app, 3., press(Key::Escape, Modifiers::NONE));
+        assert!(app.search.is_none());
+        frame(&ctx, &mut app, 4., press(Key::Questionmark, Modifiers::COMMAND));
+        frame(&ctx, &mut app, 5., press(Key::ArrowRight, Modifiers::NONE));
+        assert!(app.name == "a.nfo" && app.shortcuts);
+        let closed = frame(&ctx, &mut app, 6., press(Key::W, Modifiers::COMMAND)); // this one works everywhere
+        assert!(closed.viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::Close));
+        frame(&ctx, &mut app, 7., press(Key::Escape, Modifiers::NONE));
+        frame(&ctx, &mut app, 8., press(Key::ArrowRight, Modifiers::NONE));
+        assert!(app.name == "b.nfo" && !app.shortcuts);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
