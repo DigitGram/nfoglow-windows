@@ -6,8 +6,9 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};
 use serde_json::{json, Map, Value};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 pub type Cfg = Map<String, Value>;
 pub type Rgb = [u8; 3];
@@ -94,6 +95,15 @@ fn allowed(choices: Choices, k: &str, v: &Value) -> bool {
     choices.iter().find(|(key, _)| *key == k).is_none_or(|(_, list)| v.as_str().is_some_and(|s| list.contains(&s)))
 }
 
+/// The settings file could not be read, and either another program has it open or it could not be renamed: never
+/// overwrite it.
+static KEEP_FILE: AtomicBool = AtomicBool::new(false);
+
+/// Another program has the file open and shares it with nobody (the sharing and lock violations of Windows).
+fn in_use(e: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33))
+}
+
 /// set_aside: rename a file that cannot be read at all, or the next save would lose every setting in it.
 pub fn load_settings(choices: Choices, set_aside: bool) -> Cfg {
     load_settings_from(&config_path(), choices, set_aside)
@@ -104,14 +114,27 @@ pub fn load_settings(choices: Choices, set_aside: bool) -> Cfg {
 pub fn load_settings_from(path: &Path, choices: Choices, set_aside: bool) -> Cfg {
     let d = defaults();
     let mut cfg = d.clone();
+    let mut read = std::fs::read(path);
+    for _ in 0..10 {
+        if !read.as_ref().is_err_and(in_use) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50)); // a virus scanner is soon done with it
+        read = std::fs::read(path);
+    }
+    let used = read.as_ref().is_err_and(in_use);
+    KEEP_FILE.store(used, Relaxed);
+    if used || read.as_ref().is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+        return cfg;
+    }
     // a file saved by Notepad or PowerShell 5 may start with a byte order mark, which serde_json refuses: without
-    // stripping it all settings would go back to their defaults, and the next save would overwrite the user's file
-    let Ok(data) = std::fs::read(path) else { return cfg };
-    let Ok(Value::Object(saved)) = serde_json::from_slice(data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&data[..])) else {
+    // stripping it all settings would go back to their defaults
+    let parsed = read.ok().and_then(|data| serde_json::from_slice(data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&data[..])).ok());
+    let Some(Value::Object(saved)) = parsed else {
         if set_aside {
-            // a typo in a hand-edited file: settings.json.bad1, .bad2 and so on
+            // no permission to read it, or a typo in a hand-edited file: settings.json.bad1, .bad2 and so on
             let bad = (1..).map(|n| path.with_extension(format!("json.bad{n}"))).find(|p| !p.exists()).unwrap();
-            let _ = std::fs::rename(path, bad);
+            KEEP_FILE.store(std::fs::rename(path, bad).is_err(), Relaxed);
         }
         return cfg;
     };
@@ -132,12 +155,21 @@ pub fn load_settings_from(path: &Path, choices: Choices, set_aside: bool) -> Cfg
 }
 
 pub fn save_settings(cfg: &Cfg) {
-    let path = config_path();
-    let tmp = path.with_extension("json.tmp");
+    save_settings_to(&config_path(), cfg);
+}
+
+fn save_settings_to(path: &Path, cfg: &Cfg) {
+    if KEEP_FILE.load(Relaxed) {
+        return;
+    }
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id())); // each window its own
     // settings are a convenience: on an error the viewer keeps working. The rename never leaves a half-written file.
-    let _ = std::fs::create_dir_all(path.parent().unwrap())
+    let done = std::fs::create_dir_all(path.parent().unwrap())
         .and_then(|_| std::fs::write(&tmp, serde_json::to_vec_pretty(cfg).unwrap()))
-        .and_then(|_| std::fs::rename(&tmp, &path));
+        .and_then(|_| std::fs::rename(&tmp, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
 }
 
 /// The look (the settings in keys) as one line of text to share: compressed JSON in base64, after the prefix.
@@ -486,7 +518,31 @@ mod tests {
         assert_eq!([1, 2].map(|n| std::fs::read_to_string(bad(n)).unwrap()), ["[1]", "{\"zoom\": 90,}"]);
         assert!(!path.exists());
         let _ = [1, 2].map(|n| std::fs::remove_file(bad(n)));
+        // one that is there but cannot be read (here: a folder) too; and never overwritten when it cannot be renamed
+        std::fs::create_dir(&path).unwrap();
+        load_settings_from(&path, &[], true);
+        assert!(bad(1).is_dir() && !path.exists() && !KEEP_FILE.load(Relaxed));
+        std::fs::remove_dir(bad(1)).unwrap();
+        if cfg!(unix) {
+            std::fs::write(&path, "").unwrap();
+            load_settings_from(&path.join("settings.json"), &[], true); // below a file: neither read nor renamed
+            assert!(KEEP_FILE.load(Relaxed));
+            std::fs::remove_file(&path).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::write(&path, "{\"zoom\": 120}").unwrap();
+            let other = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap(); // another program
+            assert_eq!(load_settings_from(&path, &[], true), d);
+            drop(other);
+            save_settings_to(&path, &d); // does nothing
+            assert_eq!(load_settings_from(&path, &[], true)["zoom"], 120);
+            assert!(!bad(1).exists() && !KEEP_FILE.load(Relaxed));
+            std::fs::remove_file(&path).unwrap();
+        }
         assert_eq!(load_settings_from(&path, &[], true), d);
+        assert!(!KEEP_FILE.load(Relaxed)); // no file: it is written
     }
 
     fn make(json: &str) -> String {
