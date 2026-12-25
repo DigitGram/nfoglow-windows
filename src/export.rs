@@ -283,15 +283,23 @@ pub fn would_overwrite(path: &Path, source: &Path) -> bool {
 /// Save the picture: a PDF when the path ends in .pdf, else a PNG. It is written to a second file first, so that a full
 /// disk leaves an older picture as it was.
 pub fn save(pic: &Picture, path: &Path) -> Result<(), String> {
-    let data = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) { pdf(pic) } else { png(pic).map_err(|e| e.to_string())? };
+    let (data, suffix) = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) { (pdf(pic), "pdf") } else { (png(pic).map_err(|e| e.to_string())?, "png") };
     let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf()); // a link stays one
-    let part = real.with_file_name(format!(".nfoglow-{}.part", std::process::id()));
-    let done = match std::fs::File::create(&part) {
-        Err(e) if e.kind() == ErrorKind::PermissionDenied => std::fs::write(&real, &data), // a folder that takes no new files
-        file => file.and_then(|mut f| f.write_all(&data)).and_then(|_| std::fs::rename(&part, &real)),
+    let part = (1..).map(|n| real.with_file_name(format!(".nfoglow-{}-{n}.{suffix}", std::process::id()))).find(|p| !p.exists()).unwrap();
+    let old = || std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&real);
+    let fill = |mut file: std::fs::File| file.write_all(&data).and_then(|_| file.set_len(data.len() as u64));
+    let written = match std::fs::File::create(&part) {
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => return old().and_then(fill).map_err(|e| e.to_string()), // a folder that takes no new files
+        file => file.and_then(fill),
     };
-    if done.is_err() {
-        let _ = std::fs::remove_file(&part);
+    let mut keep = false;
+    // Windows does not replace a picture that another program has open, but may let it be written
+    let done = written.and_then(|_| std::fs::rename(&part, &real).or_else(|_| fill(old()?).map_err(|e| {
+        keep = true; // the old picture is damaged now: the new one stays in the second file
+        std::io::Error::other(format!("{e} ({})", part.display().to_string().trim_start_matches(r"\\?\")))
+    })));
+    if !keep {
+        let _ = std::fs::remove_file(&part); // gone already when all went well
     }
     done.map_err(|e| e.to_string())
 }
@@ -396,6 +404,17 @@ pub(crate) mod tests {
             assert!(file[offset..].starts_with(format!("{} 0 obj\n", i + 1).as_bytes()), "{line}");
         }
         assert!(save(&pic, &dir.join("missing/a.png")).is_err());
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let open = dir.join("open.png");
+            std::fs::write(&open, vec![1; 100_000]).unwrap(); // longer than the new picture
+            let viewer = std::fs::OpenOptions::new().read(true).share_mode(3).open(&open).unwrap(); // may be written, not replaced
+            save(&pic, &open).unwrap();
+            drop(viewer);
+            assert_eq!(std::fs::read(&open).unwrap(), std::fs::read(dir.join("a.png")).unwrap());
+            std::fs::remove_file(&open).unwrap();
+        }
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2); // no half-written file stays behind
         // never over the open file, nor over another NFO, text or archive
         std::fs::write(dir.join("open.x"), "").unwrap();
