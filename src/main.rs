@@ -388,6 +388,7 @@ impl App {
     /// The look on trial becomes the settings.
     fn keep_look(&mut self) {
         self.saved_look = None;
+        self.last_change = (String::new(), -9.); // the next change is a step of its own
         self.save();
     }
 
@@ -397,6 +398,7 @@ impl App {
             return;
         }
         self.remember_look();
+        self.last_change = (String::new(), -9.);
         let saved = self.saved_look.take().unwrap();
         for (key, value) in saved {
             if self.cfg[&key] != value {
@@ -515,6 +517,7 @@ impl App {
 
     fn undo(&mut self, ctx: &egui::Context) {
         if let Some((before, trial)) = self.looks_before.pop() {
+            self.last_change = (String::new(), -9.);
             if trial && self.saved_look.is_none() {
                 self.saved_look = Some(self.look_now()); // it was not kept, so it must not get into the settings now
             }
@@ -1787,6 +1790,26 @@ mod tests {
         assert_eq!(seen, ["b.srr › 1.nfo", "b.srr › 2.nfo", "d.nfo", "d.nfo", "b.srr › 1.nfo"]);
         assert!(app.toast.is_some_and(|t| t.0.contains("c.srr")));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn every_switch_after_undo_keep_or_back_is_a_step_of_its_own() {
+        let (ctx, mut app) = app();
+        app.cfg.insert("sidebar".into(), json!(true));
+        let switch = |app: &mut App| app.change(&ctx, "wobble", json!(app.cfg["wobble"] != true));
+        switch(&mut app);
+        app.undo(&ctx);
+        switch(&mut app);
+        assert_eq!(app.looks_before.len(), 1);
+        app.keep_look();
+        switch(&mut app);
+        assert_eq!(app.looks_before.len(), 2);
+        app.back_look(&ctx);
+        switch(&mut app);
+        assert_eq!(app.looks_before.len(), 4); // Back is a step too
+        app.change(&ctx, "wobble_amount", json!("low"));
+        app.change(&ctx, "wobble_amount", json!("high")); // dragged around: one step
+        assert_eq!(app.looks_before.len(), 5);
     }
 
     #[test]
