@@ -36,7 +36,7 @@ The release also carries the portable program: `nfoglow.exe` of the release buil
 GitHub Actions (`.github/workflows/windows.yml`) tests and builds both on Windows for every push, and attaches them to a
 published release.
 
-How the port is kept in step with NfoGlow for Linux: [CONFORMANCE.md](CONFORMANCE.md).
+How the port is kept in step with NfoGlow for Linux: [CONFORMANCE.md](../CONFORMANCE.md).
 
 ## Project layout
 
