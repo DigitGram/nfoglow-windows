@@ -1706,8 +1706,8 @@ fn main() -> eframe::Result {
             return Ok(());
         }
     }
-    let first_start = !core::config_path().exists();
     let cfg = core::load_settings(&choices, true);
+    let first_start = !core::config_path().exists(); // also after a damaged file was set aside
     i18n::set_language(cfg["language"].as_str().unwrap());
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([860., 640.]).with_min_inner_size([420., 300.]).with_app_id("nfoglow").with_icon(window_icon()),
