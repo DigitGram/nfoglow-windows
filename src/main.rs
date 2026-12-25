@@ -360,7 +360,7 @@ impl App {
         self.looks_before.drain(..self.looks_before.len().saturating_sub(100));
     }
 
-    /// A look on trial that was changed by hand: open the sidebar, where Keep and Back are, or the change would be lost
+    /// A look on trial that was changed by hand or by Undo: open the sidebar, where Keep and Back are, or the change would be lost
     /// without a sign.
     fn show_trial(&mut self, ctx: &egui::Context) {
         if self.saved_look.is_some() && self.cfg["sidebar"] != true {
@@ -526,6 +526,10 @@ impl App {
                     self.set(ctx, &key, value);
                 }
             }
+            if !self.trial() {
+                self.saved_look = None; // the look of the settings again: the next change starts a new trial
+            }
+            self.show_trial(ctx);
         }
     }
 
@@ -1810,6 +1814,22 @@ mod tests {
         app.change(&ctx, "wobble_amount", json!("low"));
         app.change(&ctx, "wobble_amount", json!("high")); // dragged around: one step
         assert_eq!(app.looks_before.len(), 5);
+    }
+
+    #[test]
+    fn undo_shows_a_look_on_trial_and_ends_the_trial_at_the_saved_look() {
+        let (ctx, mut app) = app();
+        app.cfg.insert("sidebar".into(), json!(true));
+        app.change(&ctx, "wobble", json!(true));
+        app.change(&ctx, "stars", json!(true));
+        app.change(&ctx, "sidebar", json!(false));
+        app.undo(&ctx); // still on trial: the sidebar with Keep and Back opens
+        assert!(app.trial() && app.cfg["sidebar"] == true && app.cfg["wobble"] == true && app.cfg["stars"] == false);
+        app.change(&ctx, "sidebar", json!(false));
+        app.undo(&ctx); // the saved look: nothing to keep
+        assert!(app.saved_look.is_none() && app.cfg["sidebar"] == false && app.cfg["wobble"] == false);
+        app.change(&ctx, "wobble", json!(true)); // with the sidebar shut a change is saved at once
+        assert!(app.saved_look.is_none());
     }
 
     #[test]
