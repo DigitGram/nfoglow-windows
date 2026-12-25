@@ -351,6 +351,9 @@ pub fn srr_files(data: &[u8]) -> Result<Vec<(String, &[u8])>, String> {
         }
         if kind == 0x6A {
             let (length, name_len) = (le(pos + 7, 4), le(pos + 11, 2));
+            if size < 13 + name_len {
+                break; // damaged: many tiny blocks with long names would fill the memory
+            }
             files.push((String::from_utf8_lossy(part(pos + 13, name_len)).into_owned(), part(pos + size, length)));
             pos += length;
         }
@@ -597,6 +600,8 @@ pub(crate) mod tests {
         srr.extend(stored(b"group-release.nfo", b"\xdb\xdb NFO"));
         srr.extend(block(0x71, 0x8000, b"\x10\x00\x00\x00\x05\x00part1", b""));
         assert_eq!(srr_files(&srr).unwrap(), [("group-release.sfv".to_string(), &b"file 12345678"[..]), ("group-release.nfo".to_string(), &b"\xdb\xdb NFO"[..])]);
+        let long_names = [&b"iii\0\0\x07\0"[..], &b"\0\0\x6a\0\0\x0d\0\0\0\0\0\xff\xff".repeat(1000)].concat();
+        assert!(srr_files(&long_names).unwrap().is_empty()); // 13 KB that once meant 13 MB of names
         assert!(srr_files(&srr[..srr.len() - 30]).is_ok() && srr_files(b"Rar!").is_err()); // cut off: no crash
         let dir = temp_dir("srr");
         std::fs::write(dir.join("Group-Release.srr"), &srr).unwrap();
