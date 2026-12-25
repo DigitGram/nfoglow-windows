@@ -380,7 +380,8 @@ impl Player {
             if let Some(since) = self.started.take() {
                 self.errors = if since.elapsed().as_secs_f32() > 0.5 { 0 } else { self.errors + 1 };
             }
-            if self.errors >= self.count().max(3) {
+            // two rounds: shuffled, the one good track may come first in one round and last in the next
+            if self.errors >= 2 * self.count() {
                 self.stop(false); // a row of tracks that failed or were over at once (empty files): nothing plays
                 return None;
             }
@@ -544,6 +545,7 @@ mod tests {
         let (channels, rate) = (heard.channels().get() as usize, heard.sample_rate().get() as usize);
         let mut second = |player: &mut Player| {
             let samples: Vec<f32> = heard.by_ref().take(rate * channels).collect();
+            player.started = player.started.map(|_| Instant::now()); // however long a slow computer took
             player.tick(1.);
             loudness(&samples)
         };
@@ -556,7 +558,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("broken.ogg"), b"no music").unwrap();
         player.play(dir.to_str().unwrap(), true, 1., false);
-        for _ in 0..5 {
+        for _ in 0..3 {
             second(&mut player); // the track before is dropped as the sound card asks for more
         }
         assert!(!player.playing);
@@ -566,10 +568,21 @@ mod tests {
         std::fs::write(dir.join("empty.wav"), empty).unwrap();
         player.play(dir.to_str().unwrap(), true, 1., false);
         assert!(player.tick(0.).is_some()); // it loads, so it is announced
-        for _ in 0..8 {
+        for _ in 0..4 {
             second(&mut player);
         }
         assert!(!player.playing);
+        // two bad tracks at the end of one round and two at the start of the next: the good one still gets its turn
+        std::fs::write(dir.join("broken.ogg"), b"no music").unwrap();
+        std::fs::write(dir.join("song.mod"), tiny_mod()).unwrap();
+        player.play(dir.to_str().unwrap(), false, 1., false);
+        player.errors = 2;
+        for _ in 0..4 {
+            second(&mut player);
+        }
+        assert_eq!((player.playing, player.current), (true, Some(2)));
+        player.stop(false);
+        second(&mut player);
         std::fs::remove_dir_all(dir).unwrap();
         // switching off fades out over a second and a half
         player.play("", true, 1., false);
