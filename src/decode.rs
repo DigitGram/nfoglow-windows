@@ -417,7 +417,7 @@ pub fn read_member(path: &Path, member: Option<(usize, &str)>) -> Result<Opened,
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Write;
 
@@ -576,11 +576,20 @@ mod tests {
         [&[0, 0, kind][..], &flags.to_le_bytes(), &size.to_le_bytes(), head, data].concat()
     }
 
+    fn stored(name: &[u8], data: &[u8]) -> Vec<u8> {
+        block(0x6A, 0x8000, &[&(data.len() as u32).to_le_bytes()[..], &(name.len() as u16).to_le_bytes(), name].concat(), data)
+    }
+
+    /// An SRR file that stores these files.
+    pub fn srr_file(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut srr = block(0x69, 0, b"", b"");
+        srr[..2].copy_from_slice(b"ii"); // an SRR starts with "iii"
+        srr.extend(files.iter().flat_map(|(name, data)| stored(name.as_bytes(), data)));
+        srr
+    }
+
     #[test]
     fn srr() {
-        let stored = |name: &[u8], data: &[u8]| {
-            block(0x6A, 0x8000, &[&(data.len() as u32).to_le_bytes()[..], &(name.len() as u16).to_le_bytes(), name].concat(), data)
-        };
         let app = b"pyReScene 0.7";
         let mut srr = block(0x69, 1, &[&(app.len() as u16).to_le_bytes()[..], app].concat(), b"");
         srr[..2].copy_from_slice(b"ii"); // an SRR starts with "iii"

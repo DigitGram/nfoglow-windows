@@ -62,7 +62,9 @@ pub const ENCODINGS: &[&str] = &["auto", "cp437", "cp850", "latin-1", "utf-8"];
 
 pub fn config_path() -> PathBuf {
     let env = |k| std::env::var_os(k).map(PathBuf::from);
-    if cfg!(windows) {
+    if cfg!(test) {
+        std::env::temp_dir().join("nfoglow-test") // the tests never touch the settings of the user
+    } else if cfg!(windows) {
         env("APPDATA").unwrap_or_default().join("NfoGlow")
     } else {
         // only for developing on Linux: its own folder, so it never touches the settings of NfoGlow for Linux

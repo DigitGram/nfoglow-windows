@@ -237,6 +237,68 @@ fn windows_visuals(dark: bool) -> egui::Visuals {
 }
 
 impl App {
+    /// The window before its first frame, with no file open.
+    fn new(cfg: core::Cfg, first_start: bool, render: Option<eframe::egui_wgpu::RenderState>) -> Self {
+        App {
+            zoom: cfg["zoom"].as_i64().unwrap_or(100).clamp(30, 250),
+            maximize: if cfg["maximized"] == true { 60 } else { 0 },
+            cfg,
+            page: Page::default(),
+            page_id: 0,
+            path: None,
+            data: Vec::new(),
+            name: String::new(),
+            members: Vec::new(),
+            member: 0,
+            siblings: Vec::new(),
+            text_only: false,
+            cache: view::Cache::default(),
+            tiles: fx::Tiles::default(),
+            opening: None,
+            opening_last: 0.,
+            rolls: 0,
+            section: None,
+            settings: None,
+            flash: None,
+            asking_reset: false,
+            logo: None,
+            about: None,
+            system_look: first_start,
+            player: None,
+            level: None,
+            last_frame: 0.,
+            search: None,
+            focus_search: false,
+            toast: None,
+            scroll_to: None,
+            fit: false,
+            zoom_before_fit: None,
+            offset: Vec2::ZERO,
+            visible: Vec2::ZERO,
+            content: Vec2::ZERO,
+            cell: (8., 16.),
+            resize: false,
+            sidebar_was: None,
+            width_before: None,
+            settle: 0,
+            settle_until: -1.,
+            drag_from: None,
+            looks_before: Vec::new(),
+            saved_look: None,
+            last_change: (String::new(), -9.),
+            shortcuts: false,
+            ask_name: None,
+            wheel_rest: 0.,
+            east_asian: None,
+            new_fonts: false,
+            stamp: None,
+            stamp_seen: None,
+            next_look: 0.,
+            render,
+            post: post::Post::default(),
+        }
+    }
+
     /// The app icon as a picture for the window (the empty page, the About window).
     fn logo_texture(&mut self, ctx: &egui::Context) -> egui::TextureHandle {
         self.logo
@@ -1648,65 +1710,7 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             let ctx = &cc.egui_ctx;
             ctx.options_mut(|o| o.zoom_with_keyboard = false); // Ctrl and + zoom the NFO, not the buttons
-            let maximize = if cfg["maximized"] == true { 60 } else { 0 };
-            let mut app = App {
-                zoom: cfg["zoom"].as_i64().unwrap_or(100).clamp(30, 250),
-                cfg,
-                page: Page::default(),
-                page_id: 0,
-                path: None,
-                data: Vec::new(),
-                name: String::new(),
-                members: Vec::new(),
-                member: 0,
-                siblings: Vec::new(),
-                text_only: false,
-                cache: view::Cache::default(),
-                tiles: fx::Tiles::default(),
-                opening: None,
-                opening_last: 0.,
-                rolls: 0,
-                section: None,
-                settings: None,
-                flash: None,
-                asking_reset: false,
-                logo: None,
-                about: None,
-                system_look: first_start,
-                maximize,
-                player: None,
-                level: None,
-                last_frame: 0.,
-                search: None,
-                focus_search: false,
-                toast: None,
-                scroll_to: None,
-                fit: false,
-                zoom_before_fit: None,
-                offset: Vec2::ZERO,
-                visible: Vec2::ZERO,
-                content: Vec2::ZERO,
-                cell: (8., 16.),
-                resize: false,
-                sidebar_was: None,
-                width_before: None,
-                settle: 0,
-                settle_until: -1.,
-                drag_from: None,
-                looks_before: Vec::new(),
-                saved_look: None,
-                last_change: (String::new(), -9.),
-                shortcuts: false,
-                ask_name: None,
-                wheel_rest: 0.,
-                east_asian: None,
-                new_fonts: false,
-                stamp: None,
-                stamp_seen: None,
-                next_look: 0.,
-                render: cc.wgpu_render_state.clone(),
-                post: post::Post::default(),
-            };
+            let mut app = App::new(cfg, first_start, cc.wgpu_render_state.clone());
             if let Some(rs) = &app.render {
                 post::setup(rs);
             }
@@ -1730,4 +1734,71 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app() -> (egui::Context, App) {
+        let mut cfg = core::defaults();
+        cfg.insert("opening".into(), json!("off"));
+        (egui::Context::default(), App::new(cfg, false, None))
+    }
+
+    /// One frame of the keys and the windows over the page, at a time in seconds.
+    fn frame(ctx: &egui::Context, app: &mut App, time: f64, events: Vec<egui::Event>) {
+        let input = egui::RawInput { time: Some(time), events, ..Default::default() };
+        let _ = ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            app.keys(&ctx);
+            app.shortcuts_window(&ctx);
+            app.other_name_window(&ctx);
+        });
+    }
+
+    fn press(key: Key, modifiers: Modifiers) -> Vec<egui::Event> {
+        [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }).to_vec()
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nfoglow-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_arrow_keys_go_through_an_archive_and_on_to_the_next_file() {
+        let dir = temp_dir("browse");
+        std::fs::write(dir.join("a.nfo"), "a").unwrap();
+        std::fs::write(dir.join("b.srr"), decode::tests::srr_file(&[("1.nfo", b"one"), ("2.nfo", b"two")])).unwrap();
+        std::fs::write(dir.join("c.srr"), "damaged").unwrap();
+        std::fs::write(dir.join("d.nfo"), "d").unwrap();
+        let (ctx, mut app) = app();
+        app.load(&ctx, &dir.join("a.nfo"), false);
+        let mut seen = Vec::new();
+        for (i, key) in [Key::ArrowRight, Key::ArrowRight, Key::ArrowRight, Key::ArrowRight, Key::ArrowLeft].into_iter().enumerate() {
+            frame(&ctx, &mut app, i as f64, press(key, Modifiers::NONE));
+            seen.push(app.name.clone());
+        }
+        // the damaged one is skipped with a message; after the last file nothing changes; back: the first NFO of the archive
+        assert_eq!(seen, ["b.srr › 1.nfo", "b.srr › 2.nfo", "d.nfo", "d.nfo", "b.srr › 1.nfo"]);
+        assert!(app.toast.is_some_and(|t| t.0.contains("c.srr")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_touchpad_zooms_once_its_small_moves_make_a_notch() {
+        let (ctx, mut app) = app();
+        let mut wheel = |unit, y, modifiers| {
+            frame(&ctx, &mut app, 0., vec![egui::Event::MouseWheel { unit, delta: Vec2::new(0., y), phase: egui::TouchPhase::Move, modifiers }]);
+            app.zoom
+        };
+        let (points, lines) = (egui::MouseWheelUnit::Point, egui::MouseWheelUnit::Line);
+        assert_eq!([0.5, 0.25, 0.25].map(|part| wheel(points, WHEEL_POINTS * part, Modifiers::COMMAND)), [100, 100, 110]);
+        assert_eq!([wheel(lines, 2., Modifiers::COMMAND), wheel(lines, -1., Modifiers::COMMAND)], [130, 120]);
+        wheel(points, WHEEL_POINTS * 0.8, Modifiers::COMMAND);
+        wheel(points, 1., Modifiers::NONE); // scrolling in between: a new start
+        assert_eq!(wheel(points, WHEEL_POINTS * 0.8, Modifiers::COMMAND), 120);
+    }
 }
