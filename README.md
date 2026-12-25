@@ -138,7 +138,8 @@ Trust the checksums only if gpg reports a good signature and the fingerprint mat
 
 NfoGlow makes no network connections of its own. A click on a link in an NFO hands it to your web browser. The list of
 **recent files** is kept only in your settings file (`%APPDATA%\NfoGlow\settings.json`) on your computer. Turn it off
-under Settings → General → Remember recent files; that also clears the list.
+under Settings → General → Remember recent files; that also clears the list. If NfoGlow ever finds the settings file
+damaged, it keeps the old one next to the new one (`settings.json.bad1` and so on), which may still contain the list.
 
 ## Keyboard
 
