@@ -68,6 +68,11 @@ pub fn accent(ui: &Ui) -> Color32 {
     ui.visuals().selection.bg_fill
 }
 
+/// The button for the way on, in the accent colour.
+pub fn main_button(ui: &Ui, text: &str) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(text).color(ui.visuals().selection.stroke.color)).fill(accent(ui))
+}
+
 /// The switch of Windows 11: a pill with a knob, filled in the accent colour while it is on.
 pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
     let size = Vec2::new(40., 20.);

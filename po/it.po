@@ -651,8 +651,8 @@ msgstr "Torna ai colori del tema"
 msgid "This NFO is too long for a PNG. Save it as a PDF instead."
 msgstr "Questo NFO è troppo lungo per un PNG. Salvalo come PDF."
 
-msgid "An export cannot replace NFO, text or archive files. Choose a name ending in .png or .pdf."
-msgstr "Un’esportazione non può sostituire file NFO, file di testo o archivi. Scegli un nome che termini in .png o .pdf."
+msgid "An export cannot replace NFO, text or archive files. Choose a name ending in {ending}."
+msgstr "Un’esportazione non può sostituire file NFO, file di testo o archivi. Scegli un nome che termini in {ending}."
 
 msgid "Not saved"
 msgstr "Non salvato"
@@ -891,7 +891,67 @@ msgstr "F11 o Esc per uscire dallo schermo intero"
 msgid "The whole NFO is already in view"
 msgstr "L’NFO è già tutto visibile"
 
+#: src/ui_window.py
+msgid "Save as video…"
+msgstr "Salva come video…"
+
+#: src/ui_clip.py
+msgid "Save as video"
+msgstr "Salva come video"
+
+#: src/ui_clip.py
+msgid "The NFO with its look and its opening effect, rolling by like film credits."
+msgstr "L’NFO con il suo aspetto e l’effetto di apertura, che scorre come i titoli di coda di un film."
+
+#: src/ui_clip.py
+msgid "Size"
+msgstr "Dimensioni"
+
+#: src/ui_clip.py
+msgid "Speed"
+msgstr "Velocità"
+
+#: src/ui_clip.py
+msgid "Length"
+msgstr "Durata"
+
+#: src/ui_clip.py
+msgid "Save…"
+msgstr "Salva…"
+
+#: src/ui_clip.py
+msgid "Saving the video…"
+msgstr "Salvataggio del video…"
+
+#: src/ui_clip.py
+msgid "Video saved"
+msgstr "Video salvato"
+
+#: src/ui_clip.py
+msgid "Could not save the video: {error}"
+msgstr "Impossibile salvare il video: {error}"
+
+#: src/ui_clip.py
+msgid "No video encoder found. Install GStreamer’s “good” plugins."
+msgstr "Nessun codificatore video trovato. Installa i plugin “good” di GStreamer."
+
 #. TRANSLATORS: put your name here, one translator per line, for example "Jane Doe <jane@example.org>"; it shows under Credits
 #: src/about_info.py:86
 msgid "translator-credits"
 msgstr ""
+
+#: src/ui_clip.py
+msgid "Choose a name ending in {ending}."
+msgstr "Scegli un nome che termini in {ending}."
+
+#: src/ui_clip.py
+msgid "NfoGlow cannot write to this location. Choose a folder on this computer."
+msgstr "NfoGlow non può salvare in questa posizione. Scegli una cartella su questo computer."
+
+#: src/ui_clip.py
+msgid "“{name}” was created or changed while the video was being made. Replace it?"
+msgstr "“{name}” è stato creato o modificato durante la creazione del video. Sostituirlo?"
+
+#: src/ui_window.py
+msgid "Replace"
+msgstr "Sostituisci"

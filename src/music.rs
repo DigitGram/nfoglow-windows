@@ -16,8 +16,8 @@ const TRACKERS: [&str; 4] = [".mod", ".xm", ".s3m", ".it"];
 const TRACKER_RATE: u32 = 48_000;
 const TRACKER_PIECE: usize = 4096; // samples (both channels) rendered ahead at a time
 // built-in tracks: intro 0-8 s, loop 8-48 s; the loop plays twice per track
-const INTRO: f32 = 8.;
-const LOOP_END: f32 = 48.;
+pub const INTRO: f32 = 8.;
+pub const LOOP_END: f32 = 48.;
 const LOOPS: usize = 2;
 // seconds: start of the music, end of each track, switching it off
 pub const FADE_IN: f32 = 3.;
@@ -111,6 +111,13 @@ impl Song {
         }
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         Ok(Box::new(rodio::Decoder::try_from(file).map_err(|e| e.to_string())?))
+    }
+
+    pub fn name(&self) -> String {
+        match self {
+            Song::Builtin(_) => "Stennish".into(),
+            Song::File(path) => path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        }
     }
 }
 
@@ -286,7 +293,7 @@ impl Grid {
 }
 
 /// The grids of the built-in tracks, in the order of BUILTIN (empty when the data does not read).
-fn grids() -> Vec<Grid> {
+pub fn grids() -> Vec<Grid> {
     let read = || -> Option<Vec<Grid>> {
         let json: serde_json::Value = serde_json::from_str(include_str!("../assets/music/beats.json")).ok()?;
         BUILTIN_NAMES.iter().map(|name| {

@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 const PAGES: [(Icon, &str); 4] = [(ui::SETTINGS, "General"), (ui::EFFECTS, "Effects"), (ui::PLAY, "Animation"), (ui::SOUND, "Music")];
 
 /// The options of a list, translated.
-fn options<'a>(list: &[(&'a str, &str)]) -> Vec<(&'a str, String)> {
+pub(crate) fn options<'a>(list: &[(&'a str, &str)]) -> Vec<(&'a str, String)> {
     list.iter().map(|(k, n)| (*k, tr(n))).collect()
 }
 

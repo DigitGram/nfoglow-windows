@@ -68,6 +68,7 @@ NfoGlow paints them as exact pixels, optionally with a soft glow, and keeps the 
 - **Themes.** Light, Dark, Black & White, Amber, Terminal, Paper, C64 and Custom, with Consolas, Cascadia, Lucida Console, Courier New or JetBrains Mono. The first start follows the light or dark mode of Windows.
 - **Share your look.** Copy look puts one line of text on the clipboard, Paste look applies it, also between Windows and Linux. No paths or file lists are shared.
 - **Save as PNG or PDF** (Ctrl+S), also from the command line.
+- **Save as video.** An MP4 of the NFO with its look, its opening effect and music, rolling by like film credits.
 - **Windows look.** In the style of Windows 11, in ten languages, the same as NfoGlow for Linux.
 
 <p align="center">
@@ -83,6 +84,7 @@ NfoGlow paints them as exact pixels, optionally with a soft glow, and keeps the 
 - Windows 10 or 11, 64-bit. Nothing else needs to be installed.
 - A graphics driver with DirectX 12 or Vulkan. The window is drawn by the graphics card.
 - Optional, for music: a sound device. Without one NfoGlow works, just without music.
+- For saving videos on the N editions of Windows: the Media Feature Pack from Microsoft. Every other edition has the encoders built in.
 
 ## Install
 
@@ -183,6 +185,7 @@ refused with a hint to save a PDF instead. An export never overwrites the open f
 ## Differences from NfoGlow for Linux
 
 - The text in a PDF cannot be selected; the page is one picture.
+- Videos are always MP4, never WebM.
 - Music: no `.mptm` and `.opus` files.
 - Hebrew and Arabic text is not supported and may show up in the wrong order.
 - The settings are not shared: each app keeps its own. A look code moves a look from one to the other.

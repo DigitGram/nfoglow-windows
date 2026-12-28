@@ -35,7 +35,7 @@ jobs:
           [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "The tag is $GITHUB_REF_NAME, Cargo.toml says $version"; exit 1; }
 
       - name: Test
-        run: cargo test --locked
+        run: cargo test --locked -- --show-output # a test that has to skip something says so
 
       - name: Build
         run: cargo build --release --locked

@@ -5,16 +5,19 @@
 #![recursion_limit = "256"] // the json! table of the default settings
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] // no console window behind the release build
 mod about;
+mod clip;
 #[cfg(test)]
 mod conformance;
 mod core;
 mod decode;
+mod encode;
 mod export;
 mod fx;
 mod i18n;
 mod music;
 mod page;
 mod post;
+mod save_video;
 mod settings;
 mod sidebar;
 mod smooth;
@@ -64,6 +67,19 @@ fn scroll_rows(speed: &str) -> f32 {
 struct Crawl {
     at: f32,
     shown: f32,
+}
+
+/// Nothing was saved, and the way on is another name: a question in a window of its own.
+struct NotSaved {
+    body: String,
+    again: Export,
+    replace: bool, // offer to replace the file too
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Export {
+    Picture(&'static str), // the suffix
+    Video,
 }
 
 /// Styles: a few looks that set all the effects at once; the theme is left alone.
@@ -123,6 +139,7 @@ struct App {
     search: Option<String>,
     focus_search: bool,
     toast: Option<(String, f64)>, // text, and the time it goes away
+    toast_file: Option<PathBuf>,  // with a button to open this
     scroll_to: Option<Vec2>,
     fit: bool, // fit width: the zoom follows the width of the window
     zoom_before_fit: Option<i64>,
@@ -141,7 +158,9 @@ struct App {
     saved_look: Option<core::Cfg>, // the look in the settings while another one is tried in the sidebar
     last_change: (String, f64),
     shortcuts: bool, // the keyboard shortcuts window is open
-    ask_name: Option<&'static str>, // an export would have replaced an NFO: ask for another name (the suffix)
+    not_saved: Option<NotSaved>,
+    video: Option<save_video::SaveVideo>, // from the question for its size to the finished file
+    in_video: bool, // this is not the window but the page of a video (clip.rs)
     crawl: Option<Crawl>,
     click_done: bool, // the press of this click stopped the auto-scroll: it opens no link
     full: bool,       // full screen
@@ -151,8 +170,8 @@ struct App {
     wheel_rest: f32, // Ctrl and the wheel: what does not make a whole zoom step yet
     east_asian: Option<&'static str>, // the font that is loaded for the NFO's Chinese, Japanese or Korean text
     new_fonts: bool, // it changed: the images made of the text are to be made again
-    stamp: Option<(Option<std::time::SystemTime>, u64)>, // when the open file was written and how big it was
-    stamp_seen: Option<(Option<std::time::SystemTime>, u64)>, // a change seen once: read when it holds still
+    stamp: Option<Stamp>, // when the open file was written and how big it was
+    stamp_seen: Option<Stamp>, // a change seen once: read when it holds still
     next_look: f64, // when to look at the file again
     render: Option<eframe::egui_wgpu::RenderState>, // the graphics card, for the view's own render pass (post.rs)
     post: post::Post,
@@ -297,6 +316,7 @@ impl App {
             search: None,
             focus_search: false,
             toast: None,
+            toast_file: None,
             scroll_to: None,
             fit: false,
             zoom_before_fit: None,
@@ -314,7 +334,9 @@ impl App {
             saved_look: None,
             last_change: (String::new(), -9.),
             shortcuts: false,
-            ask_name: None,
+            not_saved: None,
+            video: None,
+            in_video: false,
             crawl: None,
             click_done: false,
             full: false,
@@ -354,6 +376,7 @@ impl App {
 
     fn toast(&mut self, ctx: &egui::Context, text: impl Into<String>, seconds: f64) {
         self.toast = Some((text.into(), ctx.input(|i| i.time) + seconds));
+        self.toast_file = None;
     }
 
     fn dos_font(&self) -> bool {
@@ -752,12 +775,13 @@ impl App {
     }
 
     /// Save the page as a picture: suffix ".png" or ".pdf".
-    fn export(&mut self, ctx: &egui::Context, suffix: &str) {
+    fn export(&mut self, ctx: &egui::Context, suffix: &'static str) {
         let kind = if suffix == ".pdf" { "PDF" } else { "PNG" };
         let dialog = rfd::FileDialog::new().add_filter(kind, &[&suffix[1..]]).set_file_name(export::export_name(&self.name, suffix));
         let Some(path) = dialog.save_file() else { return };
         if self.path.as_ref().is_some_and(|open| export::would_overwrite(&path, open)) {
-            self.ask_name = Some(if suffix == ".pdf" { ".pdf" } else { ".png" });
+            let body = tr("An export cannot replace NFO, text or archive files. Choose a name ending in {ending}.").replace("{ending}", ".png / .pdf");
+            self.not_saved = Some(NotSaved { body, again: Export::Picture(suffix), replace: false });
             return;
         }
         let font = FontId::monospace(BASE_PX * self.zoom as f32 / 100.);
@@ -777,27 +801,29 @@ impl App {
 
     /// Nothing was saved, and the way on is another name: so a question, not a note that goes away.
     fn other_name_window(&mut self, ctx: &egui::Context) {
-        let Some(suffix) = self.ask_name else { return };
-        let mut again = false;
+        let Some(NotSaved { body, again: export, replace }) = &self.not_saved else { return };
+        let (export, mut again, mut over, mut cancel) = (*export, false, false, false);
         let modal = egui::Modal::new(egui::Id::new("other-name")).show(ctx, |ui| {
             ui.set_width(420.);
             ui.label(RichText::new(tr("Not saved")).size(18.).strong());
             ui.add_space(8.);
-            ui.add(egui::Label::new(tr("An export cannot replace NFO, text or archive files. Choose a name ending in .png or .pdf.")).wrap());
+            ui.add(egui::Label::new(body).wrap());
             ui.add_space(12.);
             ui.horizontal(|ui| {
-                if ui.button(tr("Cancel")).clicked() {
-                    self.ask_name = None;
-                }
-                let text = RichText::new(tr("Choose another name")).color(if ui.visuals().dark_mode { Color32::BLACK } else { Color32::WHITE });
-                again = ui.add(egui::Button::new(text).fill(ui::accent(ui))).clicked();
+                cancel = ui.button(tr("Cancel")).clicked();
+                over = *replace && ui.button(tr("Replace")).clicked();
+                again = ui.add(ui::main_button(ui, &tr("Choose another name"))).clicked();
             });
         });
-        if again || modal.should_close() {
-            self.ask_name = None;
+        if !(again || over || cancel || modal.should_close()) {
+            return;
         }
-        if again {
-            self.export(ctx, suffix);
+        self.not_saved = None;
+        match export {
+            Export::Picture(suffix) if again => self.export(ctx, suffix),
+            Export::Video if again => self.name_video(ctx),
+            Export::Video if over => self.write_video(ctx, true),
+            _ => self.video = None,
         }
     }
 
@@ -838,7 +864,7 @@ impl App {
         if hit(ctrl, Key::W) || hit(ctrl, Key::Q) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close); // one window: closing it quits
         }
-        if self.shortcuts || self.ask_name.is_some() {
+        if self.shortcuts || self.asking() {
             return; // a window lies over the page: the keys are for it, Escape closes it
         }
         let typing = ctx.egui_wants_keyboard_input();
@@ -1086,6 +1112,11 @@ impl App {
         }
     }
 
+    /// A question about an export lies over the page.
+    fn asking(&self) -> bool {
+        self.not_saved.is_some() || self.video.is_some()
+    }
+
     // ------------------------------------------------------------ the parts of the window
 
     fn command_bar(&mut self, ui: &mut egui::Ui) {
@@ -1240,6 +1271,10 @@ impl App {
                     self.export(&ctx, suffix);
                     ui.close();
                 }
+            }
+            if ui.add_enabled(open && self.render.is_some(), egui::Button::new(tr("Save as video…"))).clicked() {
+                self.save_video();
+                ui.close();
             }
         });
         egui::containers::menu::SubMenuButton::from_button(egui::Button::new(tr("Look")).right_text("›")).ui(ui, |ui| {
@@ -1417,7 +1452,7 @@ impl App {
                 ui.add_space(4.);
                 ui.label(RichText::new(tr("Drop a file here or press Ctrl+O.")).weak());
                 ui.add_space(16.);
-                let open = egui::Button::new(RichText::new(tr("Open…")).color(if ui.visuals().dark_mode { Color32::BLACK } else { Color32::WHITE })).fill(ui::accent(ui)).corner_radius(16).min_size(Vec2::new(120., 34.));
+                let open = ui::main_button(ui, &tr("Open…")).corner_radius(16).min_size(Vec2::new(120., 34.));
                 if ui.add(open).clicked() {
                     self.open_dialog(&ctx);
                 }
@@ -1459,7 +1494,9 @@ impl App {
             (self.settle, self.settle_until) = (SETTLE_FRAMES, ctx.input(|i| i.time) + SETTLE_SECONDS);
         }
         // the clock of everything that moves, and the effect on opening while it runs
-        let now = ctx.input(|i| i.time);
+        // while a video is saved the page stands still and leaves the graphics card to it
+        let still = self.video.as_ref().is_some_and(|v| v.running());
+        let now = if still { self.opening_last } else { ctx.input(|i| i.time) };
         let since = (now - self.opening_last) as f32;
         self.crawl_on(&ctx, since, (size.y - ui.available_height()).max(0.));
         let chars = fx::total_chars(&self.page);
@@ -1480,7 +1517,7 @@ impl App {
             || (on("crt") && on("crt_live"))
             || (!ansi && ["cycle", "stars", "sparkle", "wobble", "sheen"].iter().any(|k| on(k)))
             || (!ansi && on("soft") && self.cfg["glow_mode"] == "halo" && (on("pulse") || on("neon_flicker")));
-        if moving {
+        if moving && !still {
             ctx.request_repaint_after_secs(1. / 30.); // 30 frames a second are plenty for this and spare the processor
         }
         let t = if moving { now as f32 } else { 0. };
@@ -1515,7 +1552,8 @@ impl App {
         let out = area.show_viewport(ui, |ui, visible| {
             let (rect, response) = ui.allocate_exact_size(size.max(ui.available_size()), egui::Sense::click_and_drag());
             // centred while the window is wider than the NFO
-            let origin = Pos2::new(rect.left() + ((rect.width() - size.x) / 2.).max(0.) + pad.x, rect.top() + pad.y);
+            let down = if self.in_video { ((rect.height() - size.y) / 2.).max(0.) } else { 0. }; // there also from top to bottom
+            let origin = Pos2::new(rect.left() + ((rect.width() - size.x) / 2.).max(0.) + pad.x, rect.top() + down + pad.y);
             let grid = view::Grid { origin, cw, ch, ppp: ctx.pixels_per_point() };
             let rows = self.page.lines.len();
             let lo = (((visible.top() - pad.y) / ch).floor().max(0.) as usize).min(rows);
@@ -1650,13 +1688,17 @@ impl eframe::App for App {
         self.music_frame(ctx);
     }
 
+    fn on_exit(&mut self) {
+        self.video = None; // its thread ends and removes the unfinished file
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if std::mem::take(&mut self.new_fonts) {
             self.page_id += 1; // they are there from this frame on
         }
         let dropped = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()));
-        if let Some(path) = dropped.filter(|_| self.ask_name.is_none()) { // else the question would be about another NFO
+        if let Some(path) = dropped.filter(|_| !self.asking()) { // else the question would be about another NFO
             self.load(&ctx, &path, true);
         }
         let (maximized, full) = ctx.input(|i| (i.viewport().maximized.unwrap_or(false), i.viewport().fullscreen.unwrap_or(false)));
@@ -1689,6 +1731,7 @@ impl eframe::App for App {
         self.watch(&ctx);
         self.shortcuts_window(&ctx);
         self.other_name_window(&ctx);
+        self.video_window(&ctx);
         self.settings_window(&ctx);
         self.about_window(&ctx);
         self.top_bar(ui);
@@ -1709,7 +1752,12 @@ impl eframe::App for App {
             let left = until - ctx.input(|i| i.time);
             if left > 0. {
                 egui::Area::new("toast".into()).anchor(egui::Align2::CENTER_BOTTOM, [0., -48.]).show(&ctx, |ui| {
-                    egui::Frame::popup(ui.style()).show(ui, |ui| ui.label(text));
+                    egui::Frame::popup(ui.style()).show(ui, |ui| ui.horizontal(|ui| {
+                        ui.label(text);
+                        if self.toast_file.is_some() && ui.button(tr("Open")).clicked() {
+                            open_file(&self.toast_file.take().unwrap());
+                        }
+                    }));
                 });
                 ctx.request_repaint_after_secs(left as f32);
             } else {
@@ -1728,8 +1776,23 @@ fn keep_awake() {
     }
 }
 
+/// Open a file with its program, as a double click does.
+fn open_file(path: &Path) {
+    #[cfg(windows)]
+    unsafe {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        ShellExecuteW(std::ptr::null_mut(), std::ptr::null(), wide.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+    }
+    #[cfg(not(windows))]
+    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+}
+
+type Stamp = (Option<std::time::SystemTime>, u64);
+
 /// When a file was written and how big it is, to notice that it changed.
-fn stamp(path: &Path) -> Option<(Option<std::time::SystemTime>, u64)> {
+fn stamp(path: &Path) -> Option<Stamp> {
     path.metadata().ok().map(|m| (m.modified().ok(), m.len()))
 }
 
@@ -2053,12 +2116,13 @@ mod tests {
         }
         let (ctx, mut app) = app();
         app.load(&ctx, &dir.join("a.nfo"), false);
-        (app.ask_name, app.search) = (Some(".png"), Some("a".into()));
+        app.not_saved = Some(NotSaved { body: String::new(), again: Export::Picture(".png"), replace: false });
+        app.search = Some("a".into());
         frame(&ctx, &mut app, 0., vec![]);
         frame(&ctx, &mut app, 1., press(Key::ArrowRight, Modifiers::NONE));
-        assert!(app.name == "a.nfo" && app.ask_name.is_some());
+        assert!(app.name == "a.nfo" && app.not_saved.is_some());
         frame(&ctx, &mut app, 2., press(Key::Escape, Modifiers::NONE)); // closes the window, then the search
-        assert!(app.ask_name.is_none() && app.search.is_some());
+        assert!(app.not_saved.is_none() && app.search.is_some());
         frame(&ctx, &mut app, 3., press(Key::Escape, Modifiers::NONE));
         assert!(app.search.is_none());
         frame(&ctx, &mut app, 4., press(Key::Questionmark, Modifiers::COMMAND));
