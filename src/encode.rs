@@ -81,12 +81,15 @@ mod windows_encoder {
     impl Session {
         fn start() -> std::result::Result<Self, String> {
             let api = Api::load()?;
-            // SAFETY: paired with the calls in drop
+            // SAFETY: paired with the calls in drop, or here when the second one fails
             unsafe {
                 CoInitializeEx(None, COINIT_MULTITHREADED).ok().map_err(say)?;
-                let session = Session(api);
-                (session.0.startup)(MF_VERSION, MFSTARTUP_FULL).ok().map_err(say)?;
-                Ok(session)
+                if let Err(e) = (api.startup)(MF_VERSION, MFSTARTUP_FULL).ok() {
+                    let text = say(e);
+                    CoUninitialize();
+                    return Err(text);
+                }
+                Ok(Session(api))
             }
         }
 
@@ -131,10 +134,12 @@ mod windows_encoder {
         /// rate: of the sound, two channels; None: a silent video.
         pub fn new(path: &Path, size: [u32; 2], rate: Option<u32>) -> std::result::Result<Self, String> {
             let session = Session::start()?;
-            Self::open(session, path, size, rate).map_err(say)
+            let (writer, video, audio) = Self::open(&session, path, size, rate).map_err(say)?;
+            Ok(Encoder { writer, video, audio, pictures: 0, heard: 0, session })
         }
 
-        fn open(session: Session, path: &Path, [w, h]: [u32; 2], rate: Option<u32>) -> Result<Self> {
+        /// The writer, its stream for the pictures, and that for the sound with the samples a second.
+        fn open(session: &Session, path: &Path, [w, h]: [u32; 2], rate: Option<u32>) -> Result<(IMFSinkWriter, u32, Option<(u32, i64)>)> {
             let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
             // SAFETY: name ends in 0 and lives on; no byte stream and no attributes
             let writer: IMFSinkWriter = made(|p| unsafe { (session.0.writer)(PCWSTR(name.as_ptr()), std::ptr::null_mut(), std::ptr::null_mut(), p) })?;
@@ -164,7 +169,7 @@ mod windows_encoder {
                     Result::Ok((stream, rate as i64))
                 }).transpose()?;
                 writer.BeginWriting()?;
-                Ok(Encoder { writer, video, audio, pictures: 0, heard: 0, session })
+                Ok((writer, video, audio))
             }
         }
 
