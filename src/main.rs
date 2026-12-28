@@ -713,10 +713,8 @@ impl App {
 
     /// Save the page as a picture: suffix ".png" or ".pdf".
     fn export(&mut self, ctx: &egui::Context, suffix: &str) {
-        let member = self.name.rsplit(" › ").next().unwrap_or("nfo"); // of an NFO in a ZIP: its own name
-        let stem = Path::new(member).file_stem().unwrap_or_default().to_string_lossy();
         let kind = if suffix == ".pdf" { "PDF" } else { "PNG" };
-        let dialog = rfd::FileDialog::new().add_filter(kind, &[&suffix[1..]]).set_file_name(format!("{stem}{suffix}"));
+        let dialog = rfd::FileDialog::new().add_filter(kind, &[&suffix[1..]]).set_file_name(export::export_name(&self.name, suffix));
         let Some(path) = dialog.save_file() else { return };
         if self.path.as_ref().is_some_and(|open| export::would_overwrite(&path, open)) {
             self.ask_name = Some(if suffix == ".pdf" { ".pdf" } else { ".png" });

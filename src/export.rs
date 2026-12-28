@@ -280,6 +280,14 @@ pub fn would_overwrite(path: &Path, source: &Path) -> bool {
     path == real(source) || NFO_SUFFIXES.iter().chain(&ARCHIVES).chain(&[".txt"]).any(|s| name.ends_with(s))
 }
 
+/// The name of an NFO with another ending. Only what follows is one: "Game.v1.2-GRP" has none.
+pub fn export_name(name: &str, ending: &str) -> String {
+    let name = name.rsplit(" › ").next().unwrap_or(name); // of an NFO in an archive
+    let low = name.to_ascii_lowercase();
+    let old = NFO_SUFFIXES.iter().chain(&ARCHIVES).chain(&[".txt"]).find(|s| low.ends_with(*s) && low.len() > s.len());
+    format!("{}{ending}", &name[..name.len() - old.map_or(0, |s| s.len())])
+}
+
 /// Save the picture: a PDF when the path ends in .pdf, else a PNG. It is written to a second file first, so that a full
 /// disk leaves an older picture as it was.
 pub fn save(pic: &Picture, path: &Path) -> Result<(), String> {
@@ -417,6 +425,9 @@ pub(crate) mod tests {
         }
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2); // no half-written file stays behind
         // never over the open file, nor over another NFO, text or archive
+        for (name, png) in [("a.nfo", "a.png"), ("x.zip › Game.v1.2-GRP.NFO", "Game.v1.2-GRP.png"), ("Game.v1.2-GRP", "Game.v1.2-GRP.png"), (".nfo", ".nfo.png"), ("ä.txt", "ä.png")] {
+            assert_eq!(export_name(name, ".png"), png);
+        }
         std::fs::write(dir.join("open.x"), "").unwrap();
         let open = dir.join("open.x");
         for (name, refused) in [("a.png", false), ("new.pdf", false), ("open.x", true), ("b.NFO", true), ("c.zip", true), ("d.txt", true)] {
