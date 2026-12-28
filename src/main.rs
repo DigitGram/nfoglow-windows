@@ -70,6 +70,7 @@ struct Crawl {
 }
 
 /// Nothing was saved, and the way on is another name: a question in a window of its own.
+#[derive(Clone)]
 struct NotSaved {
     body: String,
     again: Export,

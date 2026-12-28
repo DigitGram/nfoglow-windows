@@ -24,6 +24,7 @@ pub struct SaveVideo {
     before: Option<Stamp>, // of a file that was there when its name was chosen
     job: Option<Job>,
     video: Option<Video>, // the finished file until it is written
+    asked: Option<NotSaved>, // the last question
 }
 
 impl SaveVideo {
@@ -60,6 +61,7 @@ impl App {
             before: None,
             job: None,
             video: None,
+            asked: None,
         });
     }
 
@@ -145,19 +147,21 @@ impl App {
     pub(crate) fn name_video(&mut self, ctx: &egui::Context) {
         let Some(save) = &mut self.video else { return };
         let dialog = rfd::FileDialog::new().add_filter("MP4", &["mp4"]).set_file_name(&save.name);
-        let Some(path) = dialog.save_file() else {
+        let path = dialog.save_file();
+        self.video_named(ctx, path);
+    }
+
+    /// path: None when the file dialog was cancelled.
+    fn video_named(&mut self, ctx: &egui::Context, path: Option<PathBuf>) {
+        let Some(save) = &mut self.video else { return };
+        let Some(path) = path else {
             if save.video.is_some() {
-                self.ask_video_again(tr("Choose a name ending in {ending}.").replace("{ending}", ".mp4"), false); // minutes of work
+                self.not_saved = save.asked.clone(); // no reason to throw minutes of work away: back to the question
             } else {
                 self.video = None;
             }
             return;
         };
-        self.check_video_name(ctx, path);
-    }
-
-    fn check_video_name(&mut self, ctx: &egui::Context, path: PathBuf) {
-        let Some(save) = &mut self.video else { return };
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let source = save.source.path.clone().unwrap_or_default();
         if export::would_overwrite(&path, &source) {
@@ -206,6 +210,9 @@ impl App {
 
     fn ask_video_again(&mut self, body: String, replace: bool) {
         self.not_saved = Some(NotSaved { body, again: Export::Video, replace });
+        if let Some(save) = &mut self.video {
+            save.asked = self.not_saved.clone();
+        }
     }
 }
 
@@ -279,6 +286,10 @@ mod tests {
             question(&ctx, &mut app, vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
         }
         assert!(asks(&app) && app.video.as_ref().unwrap().finished());
+        // "Choose another name", then the file dialog is cancelled: the same question again
+        app.not_saved = None;
+        app.video_named(&ctx, None);
+        assert!(asks(&app));
         app.write_video(&ctx, true);
         assert_eq!(std::fs::read(dir.join("out.mp4")).unwrap(), b"video");
         // Escape is an answer
