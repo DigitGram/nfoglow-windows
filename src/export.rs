@@ -9,7 +9,7 @@ use crate::decode::{ARCHIVES, NFO_SUFFIXES};
 use crate::page::Page;
 use crate::view::{self, Bands};
 use eframe::egui::{self, FontId, Rect};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Seek, Write};
 use std::path::Path;
 
 pub const MAX_PNG: usize = 32767; // many programs cannot open a wider or higher image
@@ -291,7 +291,7 @@ pub fn export_name(name: &str, ending: &str) -> String {
 /// Save the picture: a PDF when the path ends in .pdf, else a PNG.
 pub fn save(pic: &Picture, path: &Path) -> Result<(), String> {
     let pdf_name = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
-    write(&if pdf_name { pdf(pic) } else { png(pic).map_err(|e| e.to_string())? }, path)
+    write(std::io::Cursor::new(if pdf_name { pdf(pic) } else { png(pic).map_err(|e| e.to_string())? }), path)
 }
 
 /// Whether a file can be written there; nothing changes.
@@ -305,15 +305,19 @@ pub fn writable(path: &Path) -> Result<(), String> {
 }
 
 /// Write to a second file first, so that a full disk leaves an older file as it was.
-pub fn write(data: &[u8], path: &Path) -> Result<(), String> {
+pub fn write(mut data: impl Read + Seek, path: &Path) -> Result<(), String> {
     let suffix = path.extension().unwrap_or_default().to_string_lossy();
     let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf()); // a link stays one
     let part = (1..).map(|n| real.with_file_name(format!(".nfoglow-{}-{n}.{suffix}", std::process::id()))).find(|p| !p.exists()).unwrap();
     let old = || std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&real);
-    let fill = |mut file: std::fs::File| file.write_all(data).and_then(|_| file.set_len(data.len() as u64));
+    let mut fill = |mut file: std::fs::File| {
+        data.rewind()?;
+        let size = std::io::copy(&mut data, &mut file)?;
+        file.set_len(size)
+    };
     let written = match std::fs::File::create(&part) {
-        Err(e) if e.kind() == ErrorKind::PermissionDenied => return old().and_then(fill).map_err(|e| e.to_string()), // a folder that takes no new files
-        file => file.and_then(fill),
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => return old().and_then(&mut fill).map_err(|e| e.to_string()), // a folder that takes no new files
+        file => file.and_then(&mut fill),
     };
     let mut keep = false;
     // Windows does not replace a picture that another program has open, but may let it be written

@@ -199,7 +199,7 @@ impl App {
             let body = tr("“{name}” was created or changed while the video was being made. Replace it?").replace("{name}", &name);
             return self.ask_video_again(body, true);
         }
-        if let Err(error) = std::fs::read(&video.0).map_err(|e| e.to_string()).and_then(|data| export::write(&data, path)) {
+        if let Err(error) = std::fs::File::open(&video.0).map_err(|e| e.to_string()).and_then(|file| export::write(file, path)) {
             return self.ask_video_again(tr("Could not save the video: {error}").replace("{error}", &error), false);
         }
         let path = path.clone();
