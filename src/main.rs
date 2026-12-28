@@ -1343,6 +1343,7 @@ impl App {
         let edit = ui.add(egui::TextEdit::singleline(&mut query).hint_text(tr("Search")).desired_width(260.));
         if std::mem::take(&mut self.focus_search) {
             edit.request_focus();
+            self.crawl = None; // the page stands still for the search
         }
         if edit.changed() {
             self.find(&query);
@@ -2262,5 +2263,14 @@ mod tests {
         menu(&ctx, &mut app, 1.5, press(Key::ArrowDown, Modifiers::NONE));
         menu(&ctx, &mut app, 1.6, vec![]);
         assert!(!egui::Popup::is_any_open(&ctx) && app.offset.y > 0.);
+    }
+
+    #[test]
+    fn opening_the_search_stops_the_auto_scroll() {
+        let (ctx, mut app) = app_with(&"line\n".repeat(60));
+        page_frame(&ctx, &mut app, 1., press(Key::F8, Modifiers::NONE));
+        page_frame(&ctx, &mut app, 1.1, press(Key::F, Modifiers::COMMAND));
+        let _ = ctx.run_ui(Default::default(), |ui| app.search_bar(ui));
+        assert!(app.search.is_some() && app.crawl.is_none());
     }
 }
