@@ -899,8 +899,8 @@ impl App {
                 _ => {}
             }
         }
-        if typing || self.path.is_none() {
-            return;
+        if typing || self.path.is_none() || egui::Popup::is_any_open(ctx) {
+            return; // the keys are for the text field or the menu
         }
         // any key ends the effect on opening (not the short glitch)
         if self.opening.as_ref().is_some_and(|o| !["glitch", "fade"].contains(&o.0.as_str())) && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))) {
@@ -1291,6 +1291,14 @@ impl App {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.weak(format!("{} %", self.zoom)));
     }
 
+    /// The view on its ground: everything between the bars.
+    fn view_panel(&mut self, ui: &mut egui::Ui) {
+        let theme = core::theme_colors(&self.cfg);
+        let bg = if self.page.colors.is_some() { core::VGA[0] } else { theme.bg };
+        let fill = if self.path.is_none() { ui.visuals().panel_fill } else if self.cfg["theme"] == "c64" { view::rgb(core::C64_BORDER) } else { view::rgb(bg) };
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(fill)).show(ui, |ui| self.view(ui));
+    }
+
     /// The view; the C64 theme has its light blue border around it, C64_FRAME of the width on every side.
     fn view(&mut self, ui: &mut egui::Ui) {
         if self.path.is_none() || self.cfg["theme"] != "c64" {
@@ -1599,10 +1607,7 @@ impl eframe::App for App {
         if self.cfg["sidebar"] == true {
             egui::Panel::right("effects").resizable(false).exact_size(SIDEBAR).frame(egui::Frame::new().fill(ui.visuals().panel_fill)).show(ui, |ui| self.sidebar(ui));
         }
-        let theme = core::theme_colors(&self.cfg);
-        let bg = if self.page.colors.is_some() { core::VGA[0] } else { theme.bg };
-        let fill = if self.path.is_none() { ui.visuals().panel_fill } else if self.cfg["theme"] == "c64" { view::rgb(core::C64_BORDER) } else { view::rgb(bg) };
-        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(fill)).show(ui, |ui| self.view(ui));
+        self.view_panel(ui);
         if self.full && clock - self.pointer_moved >= 2. {
             ctx.set_cursor_icon(egui::CursorIcon::None);
         }
@@ -1978,6 +1983,27 @@ mod tests {
         assert_eq!(wheel(points, WHEEL_POINTS * 0.8, Modifiers::COMMAND), 120);
     }
 
+    /// One frame of the keys and the page.
+    fn page_frame(ctx: &egui::Context, app: &mut App, time: f64, events: Vec<egui::Event>) {
+        let input = egui::RawInput { time: Some(time), events, screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 400.))), ..Default::default() };
+        let _ = ctx.run_ui(input, |ui| {
+            app.keys(&ui.ctx().clone());
+            app.view_panel(ui);
+        });
+    }
+
+    fn app_with(text: &str) -> (egui::Context, App) {
+        let (ctx, mut app) = app();
+        (app.path, app.name) = (Some("a.nfo".into()), "a.nfo".into());
+        app.page = Page::fill(text.as_bytes(), "auto", false);
+        app.resize = false;
+        set_fonts(&ctx, core::FONT, None);
+        for i in 0..3 {
+            page_frame(&ctx, &mut app, i as f64 / 30., vec![]);
+        }
+        (ctx, app)
+    }
+
     #[test]
     fn full_screen_puts_the_sidebar_away_and_back() {
         let (ctx, mut app) = app();
@@ -2037,5 +2063,27 @@ mod tests {
         assert_eq!(set(&mut app, false, 1900., true), None);
         assert_eq!(set(&mut app, true, 800. + SIDEBAR, false), None);
         assert_eq!(set(&mut app, false, 800. + SIDEBAR, false), Some(800.));
+    }
+
+    #[test]
+    fn keys_do_not_reach_the_page_behind_the_menu() {
+        let (ctx, mut app) = app_with(&"line\n".repeat(60));
+        let menu = |ctx: &egui::Context, app: &mut App, time, events| {
+            let input = egui::RawInput { time: Some(time), events, screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 400.))), ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| {
+                app.keys(&ui.ctx().clone());
+                app.top_bar(ui);
+                app.view_panel(ui);
+            });
+        };
+        menu(&ctx, &mut app, 1., press(Key::F10, Modifiers::NONE));
+        menu(&ctx, &mut app, 1.1, press(Key::ArrowDown, Modifiers::NONE));
+        menu(&ctx, &mut app, 1.2, press(Key::Space, Modifiers::NONE));
+        menu(&ctx, &mut app, 1.3, vec![]);
+        assert!(egui::Popup::is_any_open(&ctx) && app.offset.y == 0.);
+        menu(&ctx, &mut app, 1.4, press(Key::Escape, Modifiers::NONE));
+        menu(&ctx, &mut app, 1.5, press(Key::ArrowDown, Modifiers::NONE));
+        menu(&ctx, &mut app, 1.6, vec![]);
+        assert!(!egui::Popup::is_any_open(&ctx) && app.offset.y > 0.);
     }
 }
