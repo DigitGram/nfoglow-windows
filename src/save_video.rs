@@ -30,6 +30,11 @@ impl SaveVideo {
     pub fn running(&self) -> bool {
         self.job.is_some()
     }
+
+    /// There is a video that is not in its place yet.
+    pub fn finished(&self) -> bool {
+        self.video.is_some()
+    }
 }
 
 impl App {
@@ -228,6 +233,11 @@ mod tests {
         (egui::Context::default(), app, dir)
     }
 
+    fn question(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) {
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(800., 600.)));
+        let _ = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| app.other_name_window(&ui.ctx().clone()));
+    }
+
     #[test]
     fn a_video_is_written_without_the_window_being_drawn() {
         let (ctx, mut app, dir) = app("written");
@@ -251,6 +261,33 @@ mod tests {
             look(&ctx, &mut app, time);
             assert_eq!(app.toast.is_some(), there, "{time} s");
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_finished_video_stays_until_there_is_an_answer() {
+        let (ctx, mut app, dir) = app("answer");
+        std::fs::write(dir.join("out.mp4"), "another").unwrap(); // came while the video was made
+        app.video_done(&ctx);
+        let asks = |app: &App| app.not_saved.as_ref().is_some_and(|q| q.replace && q.body.contains("out.mp4"));
+        assert!(asks(&app));
+        // a click outside the question, which takes clicks from its second frame on
+        let pos = egui::Pos2::new(5., 5.);
+        question(&ctx, &mut app, vec![]);
+        question(&ctx, &mut app, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            question(&ctx, &mut app, vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+        }
+        assert!(asks(&app) && app.video.as_ref().unwrap().finished());
+        app.write_video(&ctx, true);
+        assert_eq!(std::fs::read(dir.join("out.mp4")).unwrap(), b"video");
+        // Escape is an answer
+        app.save_video();
+        app.video.as_mut().unwrap().video = Some(Video(dir.join("made.mp4")));
+        app.ask_video_again("?".into(), false);
+        question(&ctx, &mut app, vec![]);
+        question(&ctx, &mut app, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        assert!(app.not_saved.is_none() && app.video.is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

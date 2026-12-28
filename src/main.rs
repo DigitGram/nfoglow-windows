@@ -837,7 +837,9 @@ impl App {
                 again = ui.add(ui::main_button(ui, &tr("Choose another name"))).clicked();
             });
         });
-        if !(again || over || cancel || modal.should_close()) {
+        // a click beside it is no answer when minutes of work depend on it
+        let beside = modal.backdrop_response.clicked() && self.video.as_ref().is_some_and(|v| v.finished());
+        if !(again || over || cancel || modal.should_close() && !beside) {
             return;
         }
         self.not_saved = None;
