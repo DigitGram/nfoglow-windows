@@ -216,7 +216,7 @@ struct Track {
 }
 
 impl Track {
-    fn new(song: &Song, seconds: f32) -> Result<Self, String> {
+    fn new(song: &Song, seconds: f32, stop: &AtomicBool) -> Result<Self, String> {
         let source = song.open()?;
         let (channels, from) = (source.channels(), source.sample_rate());
         let rate = if from.get() == 44_100 { 44_100 } else { 48_000 }; // the encoder takes these two
@@ -224,7 +224,7 @@ impl Track {
         let even = ChannelCountConverter::new(even, channels, rodio::ChannelCount::new(2).unwrap());
         let builtin = matches!(song, Song::Builtin(_));
         let most = if builtin { seconds.min(music::LOOP_END) } else { seconds };
-        let mut samples: Vec<f32> = even.take((most * rate as f32) as usize * 2 + 2).collect();
+        let mut samples: Vec<f32> = even.take((most * rate as f32) as usize * 2 + 2).take_while(|_| !stop.load(Relaxed)).collect();
         samples.truncate(samples.len() / 2 * 2);
         if samples.is_empty() {
             return Err("no sound".into());
@@ -243,10 +243,10 @@ impl Track {
     }
 
     /// The first song that can be played, as in the player; without any, the reason of the last one.
-    fn first(songs: &[Song], seconds: f32) -> Result<Self, String> {
+    fn first(songs: &[Song], seconds: f32, stop: &AtomicBool) -> Result<Self, String> {
         let mut error = String::new();
-        for song in songs {
-            match Track::new(song, seconds) {
+        for song in songs.iter().take_while(|_| !stop.load(Relaxed)) {
+            match Track::new(song, seconds, stop) {
                 Ok(track) => return Ok(track),
                 Err(e) => error = format!("{}: {e}", song.name()),
             }
@@ -356,7 +356,7 @@ fn make(order: Order, window: &RenderState, done: &AtomicU32, stop: &AtomicBool)
     let mut scene = Scene::new(&order.source, order.size[1], order.rows, String::new(), Some(canvas.rs.clone()));
     let count = (scene.seconds() * FPS as f32).round() as usize;
     let seconds = count as f32 / FPS as f32;
-    let track = if order.songs.is_empty() { None } else { Some(Track::first(&order.songs, seconds)?) };
+    let track = if order.songs.is_empty() { None } else { Some(Track::first(&order.songs, seconds, stop)?) };
     if track.as_ref().is_some_and(|t| t.grid.is_some()) {
         scene.credit = order.credit;
     }
@@ -443,6 +443,14 @@ mod tests {
         assert_eq!([first(30), first(60), first(90)], [655, 327, 655]);
         assert_eq!(first(270), 327); // the last second: half as loud
         assert_eq!(track.sound(0, 10.).len(), 3200);
+    }
+
+    #[test]
+    fn a_stopped_job_does_not_wait_for_the_music() {
+        let start = std::time::Instant::now();
+        assert!(Track::first(&[Song::Builtin(0), Song::Builtin(1)], 3600., &AtomicBool::new(true)).is_err());
+        assert!(Track::new(&Song::Builtin(0), 3600., &AtomicBool::new(true)).is_err());
+        assert!(start.elapsed().as_secs_f32() < 1.);
     }
 
     #[test]
