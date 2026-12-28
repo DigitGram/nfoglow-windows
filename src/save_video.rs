@@ -58,26 +58,27 @@ impl App {
         });
     }
 
+    /// Once the video is made: write it to its place, also while the window is minimized.
+    pub(crate) fn video_done(&mut self, ctx: &egui::Context) {
+        let Some(SaveVideo { job: Some(job), .. }) = &self.video else { return };
+        let Some(result) = job.result() else { return ctx.request_repaint_after_secs(0.1) };
+        match (result, self.video.as_mut().unwrap()) {
+            (Ok(video), save) => {
+                (save.job, save.video) = (None, Some(video));
+                self.write_video(ctx, false);
+            }
+            (Err(error), _) => {
+                self.video = None;
+                self.toast(ctx, tr("Could not save the video: {error}").replace("{error}", &error), 8.);
+            }
+        }
+    }
+
     /// The questions before the video, or its progress.
     pub(crate) fn video_window(&mut self, ctx: &egui::Context) {
         let Some(save) = self.video.as_mut().filter(|_| self.not_saved.is_none()) else { return };
         if let Some(job) = &save.job {
             let progress = job.progress();
-            if let Some(result) = job.result() {
-                save.job = None;
-                match result {
-                    Ok(video) => {
-                        save.video = Some(video);
-                        self.write_video(ctx, false);
-                    }
-                    Err(error) => {
-                        self.video = None;
-                        self.toast(ctx, tr("Could not save the video: {error}").replace("{error}", &error), 8.);
-                    }
-                }
-                return;
-            }
-            ctx.request_repaint_after_secs(0.1);
             let stop = egui::Modal::new(egui::Id::new("saving-video")).show(ctx, |ui| {
                 ui.set_width(420.);
                 ui.label(RichText::new(tr("Saving the video…")).size(18.).strong());
@@ -212,7 +213,46 @@ fn with_mp4(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::with_mp4;
+    use super::*;
+    use crate::core;
+
+    /// An app whose video is just made, for the file out.mp4 in a new folder.
+    fn app(name: &str) -> (egui::Context, App, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("nfoglow-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("made.mp4"), "video").unwrap();
+        let mut app = App::new(core::defaults(), false, None);
+        app.save_video();
+        let save = app.video.as_mut().unwrap();
+        (save.path, save.job) = (dir.join("out.mp4"), Some(Job::finished(Video(dir.join("made.mp4")))));
+        (egui::Context::default(), app, dir)
+    }
+
+    #[test]
+    fn a_video_is_written_without_the_window_being_drawn() {
+        let (ctx, mut app, dir) = app("written");
+        app.video_done(&ctx);
+        assert!(app.video.is_none() && app.toast_file == Some(dir.join("out.mp4")));
+        assert_eq!(std::fs::read(dir.join("out.mp4")).unwrap(), b"video");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1); // the one in the folder for temporary files is gone
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// One frame of the visible window, as far as the note is concerned.
+    fn look(ctx: &egui::Context, app: &mut App, time: f64) {
+        let _ = ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |ui| app.show_toast(&ui.ctx().clone()));
+    }
+
+    #[test]
+    fn a_message_waits_until_the_window_is_visible_again() {
+        let (ctx, mut app, dir) = app("message");
+        app.video_done(&ctx); // minimized: nothing is drawn
+        for (time, there) in [(100., true), (107.9, true), (108.1, false)] {
+            look(&ctx, &mut app, time);
+            assert_eq!(app.toast.is_some(), there, "{time} s");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_video_gets_the_right_ending() {

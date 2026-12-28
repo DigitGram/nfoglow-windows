@@ -279,6 +279,16 @@ impl Track {
     }
 }
 
+#[cfg(test)]
+impl Job {
+    /// One that has made this video.
+    pub fn finished(video: Video) -> Self {
+        let (send, result) = mpsc::channel();
+        send.send(Ok(video)).unwrap();
+        Job { done: Default::default(), stop: Default::default(), result, thread: None }
+    }
+}
+
 /// The finished file in the folder for temporary files, until it is written to its place; removed when it is dropped.
 pub struct Video(pub PathBuf);
 

@@ -138,7 +138,7 @@ struct App {
     last_frame: f64,
     search: Option<String>,
     focus_search: bool,
-    toast: Option<(String, f64)>, // text, and the time it goes away
+    toast: Option<(String, f64, Option<f64>)>, // text, its seconds, and once it is seen the time it goes away
     toast_file: Option<PathBuf>,  // with a button to open this
     scroll_to: Option<Vec2>,
     fit: bool, // fit width: the zoom follows the width of the window
@@ -375,8 +375,29 @@ impl App {
     }
 
     fn toast(&mut self, ctx: &egui::Context, text: impl Into<String>, seconds: f64) {
-        self.toast = Some((text.into(), ctx.input(|i| i.time) + seconds));
+        self.toast = Some((text.into(), seconds, None));
         self.toast_file = None;
+        ctx.request_repaint();
+    }
+
+    /// The note at the bottom. Its time starts when it is seen: a minimized window keeps it.
+    fn show_toast(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        let Some((text, seconds, until)) = &mut self.toast else { return };
+        let left = *until.get_or_insert(now + *seconds) - now;
+        if left <= 0. {
+            self.toast = None;
+            return;
+        }
+        egui::Area::new("toast".into()).anchor(egui::Align2::CENTER_BOTTOM, [0., -48.]).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| ui.horizontal(|ui| {
+                ui.label(text.as_str());
+                if self.toast_file.is_some() && ui.button(tr("Open")).clicked() {
+                    open_file(&self.toast_file.take().unwrap());
+                }
+            }));
+        });
+        ctx.request_repaint_after_secs(left as f32);
     }
 
     fn dos_font(&self) -> bool {
@@ -518,7 +539,8 @@ impl App {
         let started = player.tick(dt);
         self.level = player.level();
         ctx.request_repaint_after_secs(0.1);
-        if let Some((number, count, name)) = started.filter(|_| self.cfg["music_info"] == true) {
+        let seen = ctx.input(|i| i.viewport().visible()) != Some(false); // else the note could take the place of an unread one
+        if let Some((number, count, name)) = started.filter(|_| seen && self.cfg["music_info"] == true) {
             let stennish = || tr("Stennish – chiptune {number} of {count}").replace("{number}", &number.to_string()).replace("{count}", &count.to_string());
             self.toast(ctx, format!("♪ {}", name.unwrap_or_else(stennish)), 3.);
         }
@@ -1686,6 +1708,7 @@ impl eframe::App for App {
     /// Before every frame, also of a minimized window, whose ui() is not called: what goes on without being seen.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.music_frame(ctx);
+        self.video_done(ctx);
     }
 
     fn on_exit(&mut self) {
@@ -1748,22 +1771,7 @@ impl eframe::App for App {
         if self.full && clock - self.pointer_moved >= 2. {
             ctx.set_cursor_icon(egui::CursorIcon::None);
         }
-        if let Some((text, until)) = self.toast.clone() {
-            let left = until - ctx.input(|i| i.time);
-            if left > 0. {
-                egui::Area::new("toast".into()).anchor(egui::Align2::CENTER_BOTTOM, [0., -48.]).show(&ctx, |ui| {
-                    egui::Frame::popup(ui.style()).show(ui, |ui| ui.horizontal(|ui| {
-                        ui.label(text);
-                        if self.toast_file.is_some() && ui.button(tr("Open")).clicked() {
-                            open_file(&self.toast_file.take().unwrap());
-                        }
-                    }));
-                });
-                ctx.request_repaint_after_secs(left as f32);
-            } else {
-                self.toast = None;
-            }
-        }
+        self.show_toast(&ctx);
     }
 }
 
