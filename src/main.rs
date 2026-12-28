@@ -47,6 +47,8 @@ const RAMPS: [[&str; 3]; 12] = [["#73f0ff", "#4d8cff", "#d94dff"], ["#fff36b", "
     ["#70a4b2", "#6c5eb5", "#6f3d86"], ["#1046a0", "#5b2bb5", "#b5179e"], ["#1f7a3a", "#127a7a", "#1046a0"], ["#b5281b", "#c2560f", "#8a1f5c"],
     ["#3a2bb5", "#1046a0", "#127a7a"]];
 
+const MAIN_MENU: &str = "main-menu"; // the id of its popup, for F10
+
 /// Styles: a few looks that set all the effects at once; the theme is left alone.
 fn styles() -> [(&'static str, Value); 6] {
     let still = json!({"cycle": false, "pulse": false, "crt": false, "crt_live": false, "stars": false, "scroller": false, "wobble": false,
@@ -122,6 +124,10 @@ struct App {
     last_change: (String, f64),
     shortcuts: bool, // the keyboard shortcuts window is open
     ask_name: Option<&'static str>, // an export would have replaced an NFO: ask for another name (the suffix)
+    full: bool,       // full screen
+    sidebar_before: Option<Value>, // cfg["sidebar"] outside full screen: that one is saved
+    pointer_moved: f64, // when, in full screen
+    bar_height: f32,
     wheel_rest: f32, // Ctrl and the wheel: what does not make a whole zoom step yet
     east_asian: Option<&'static str>, // the font that is loaded for the NFO's Chinese, Japanese or Korean text
     new_fonts: bool, // it changed: the images made of the text are to be made again
@@ -288,6 +294,10 @@ impl App {
             last_change: (String::new(), -9.),
             shortcuts: false,
             ask_name: None,
+            full: false,
+            sidebar_before: None,
+            pointer_moved: 0.,
+            bar_height: 44.,
             wheel_rest: 0.,
             east_asian: None,
             new_fonts: false,
@@ -377,6 +387,7 @@ impl App {
     fn save(&self) {
         let mut cfg = self.cfg.clone();
         cfg.extend(self.saved_look.clone().unwrap_or_default());
+        cfg.extend(self.sidebar_before.clone().map(|open| ("sidebar".into(), open)));
         core::save_settings(&cfg);
     }
 
@@ -849,9 +860,19 @@ impl App {
         if hit(Modifiers::NONE, Key::F9) {
             self.change(ctx, "sidebar", json!(self.cfg["sidebar"] != true));
         }
-        if self.search.is_some() && hit(Modifiers::NONE, Key::Escape) {
-            self.search = None;
-            self.page.find("");
+        if hit(Modifiers::NONE, Key::F10) {
+            egui::Popup::toggle_id(ctx, egui::Id::new(MAIN_MENU));
+        }
+        if hit(Modifiers::NONE, Key::F11) {
+            self.set_full(ctx, !self.full);
+        }
+        if !egui::Popup::is_any_open(ctx) { // else the keys are for the menu
+            if self.search.is_some() && hit(Modifiers::NONE, Key::Escape) {
+                self.search = None;
+                self.page.find("");
+            } else if self.full && hit(Modifiers::NONE, Key::Escape) {
+                self.set_full(ctx, false);
+            }
         }
         for event in ctx.input(|i| i.events.clone()) {
             match event {
@@ -904,6 +925,59 @@ impl App {
                 self.browse(ctx, step);
             }
         }
+    }
+
+    // ------------------------------------------------------------ full screen
+
+    fn set_full(&self, ctx: &egui::Context, on: bool) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+    }
+
+    /// Full screen shows only the NFO: the bars and the sidebar go, and come back as they were.
+    fn full_changed(&mut self, ctx: &egui::Context, on: bool) {
+        (self.full, self.pointer_moved) = (on, ctx.input(|i| i.time));
+        if on {
+            self.sidebar_before = self.cfg.insert("sidebar".into(), json!(false));
+            self.toast(ctx, tr("Press F11 or Esc to leave full screen"), 3.);
+        } else {
+            let before = self.sidebar_before.take();
+            if self.cfg["sidebar"] != true { // opened in full screen, it stays: its Keep button may be needed
+                self.cfg.extend(before.map(|open| ("sidebar".into(), open)));
+            }
+            self.save();
+        }
+        self.sidebar_was = Some(self.cfg["sidebar"] == true); // the window keeps its size
+    }
+
+    /// The command bar. In full screen it slides over the NFO when the pointer touches the top edge, until it leaves the
+    /// bar, and stays while a menu is open. A resting pointer is hidden there after two seconds.
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        let frame = egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(8, 6));
+        if !self.full {
+            egui::Panel::top("bar").frame(frame).show(ui, |ui| ui.horizontal(|ui| self.command_bar(ui)));
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let id = egui::Id::new("full-screen-bar");
+        let (now, pointer, moved) = ctx.input(|i| (i.time, i.pointer.hover_pos(), i.pointer.delta() != Vec2::ZERO || i.pointer.any_down()));
+        let edge = if ctx.data(|d| d.get_temp(id)).unwrap_or(false) { self.bar_height } else { 2. };
+        let show = egui::Popup::is_any_open(&ctx) || pointer.is_some_and(|p| p.y < edge);
+        ctx.data_mut(|d| d.insert_temp(id, show));
+        let slide = ctx.animate_bool_with_time(id, show, 0.15);
+        if slide > 0. {
+            let area = egui::Area::new(id).order(egui::Order::Middle).constrain(false).fixed_pos(Pos2::new(0., (slide - 1.) * self.bar_height));
+            self.bar_height = area.show(&ctx, |ui| {
+                let width = ctx.content_rect().width() - frame.total_margin().sum().x;
+                frame.show(ui, |ui| {
+                    ui.set_width(width);
+                    ui.horizontal(|ui| self.command_bar(ui));
+                });
+            }).response.rect.height();
+        }
+        if moved || show {
+            self.pointer_moved = now;
+        }
+        ctx.request_repaint_after_secs((self.pointer_moved + 2. - now).max(0.1) as f32);
     }
 
     // ------------------------------------------------------------ the parts of the window
@@ -963,9 +1037,17 @@ impl App {
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // stays open while the zoom is changed, as the menu of NfoGlow for Linux; the other entries close it
-            egui::containers::menu::MenuButton::from_button(egui::Button::new(ui::icon(ui, ui::MENU, 16.)))
-                .config(egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
-                .ui(ui, |ui| self.main_menu(ui)).0.on_hover_text(tr("Main menu"));
+            use egui::containers::menu::MenuConfig;
+            let config = MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+            let button = ui.button(ui::icon(ui, ui::MENU, 16.));
+            egui::Popup::menu(&button).id(egui::Id::new(MAIN_MENU)).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .info(egui::UiStackInfo::new(egui::UiKind::Menu).with_tag_value(MenuConfig::MENU_CONFIG_TAG, config))
+                .show(|ui| {
+                    // the smallest window is lower than the menu
+                    ui.set_max_height(ui.ctx().content_rect().height() - ui.spacing().menu_margin.sum().y - 4.);
+                    egui::ScrollArea::vertical().show(ui, |ui| self.main_menu(ui));
+                });
+            button.on_hover_text(tr("Main menu"));
             if ui::icon_button(ui, ui::EFFECTS, &tr("Effects (F9)"), self.cfg["sidebar"] == true).clicked() {
                 self.change(&ctx, "sidebar", json!(self.cfg["sidebar"] != true));
             }
@@ -1011,6 +1093,11 @@ impl App {
                 self.zoom = self.zoom_before_fit.unwrap_or_else(|| self.cfg["zoom"].as_i64().unwrap_or(100));
             }
             self.fit = fit;
+            ui.close();
+        }
+        let mut full = self.full;
+        if ui.checkbox(&mut full, tr("Full screen")).changed() {
+            self.set_full(&ctx, full);
             ui.close();
         }
         if ui.add_enabled(open, egui::Button::new(tr("Reload"))).clicked() {
@@ -1443,14 +1530,17 @@ impl eframe::App for App {
         if let Some(path) = dropped.filter(|_| self.ask_name.is_none()) { // else the question would be about another NFO
             self.load(&ctx, &path, true);
         }
-        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let (maximized, full) = ctx.input(|i| (i.viewport().maximized.unwrap_or(false), i.viewport().fullscreen.unwrap_or(false)));
+        if full != self.full {
+            self.full_changed(&ctx, full);
+        }
         if self.maximize > 0 {
             // the window opens as the last one was left: shown first and maximized then. Created maximized, Windows
             // marked it so but kept its small size, and the first click on the button made it small
             self.maximize = if maximized { 0 } else { self.maximize - 1 }; // no window manager (a test): give up
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
             ctx.request_repaint();
-        } else if self.cfg["maximized"] != maximized {
+        } else if !full && self.cfg["maximized"] != maximized {
             self.set(&ctx, "maximized", json!(maximized));
         }
         // the sidebar takes its width from the window, not from the page: opened, the window grows by it (as far as the
@@ -1491,12 +1581,13 @@ impl eframe::App for App {
         self.other_name_window(&ctx);
         self.settings_window(&ctx);
         self.about_window(&ctx);
-        let bar = egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(8, 6));
-        egui::Panel::top("bar").frame(bar).show(ui, |ui| ui.horizontal(|ui| self.command_bar(ui)));
+        self.top_bar(ui);
         if self.search.is_some() {
             egui::Panel::top("search").show(ui, |ui| ui.horizontal(|ui| self.search_bar(ui)));
         }
-        egui::Panel::bottom("status").show(ui, |ui| ui.horizontal(|ui| self.status_bar(ui)));
+        if !self.full {
+            egui::Panel::bottom("status").show(ui, |ui| ui.horizontal(|ui| self.status_bar(ui)));
+        }
         if self.cfg["sidebar"] == true {
             egui::Panel::right("effects").resizable(false).exact_size(SIDEBAR).frame(egui::Frame::new().fill(ui.visuals().panel_fill)).show(ui, |ui| self.sidebar(ui));
         }
@@ -1504,6 +1595,9 @@ impl eframe::App for App {
         let bg = if self.page.colors.is_some() { core::VGA[0] } else { theme.bg };
         let fill = if self.path.is_none() { ui.visuals().panel_fill } else if self.cfg["theme"] == "c64" { view::rgb(core::C64_BORDER) } else { view::rgb(bg) };
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(fill)).show(ui, |ui| self.view(ui));
+        if self.full && clock - self.pointer_moved >= 2. {
+            ctx.set_cursor_icon(egui::CursorIcon::None);
+        }
         if let Some((text, until)) = self.toast.clone() {
             let left = until - ctx.input(|i| i.time);
             if left > 0. {
@@ -1528,7 +1622,8 @@ fn stamp(path: &Path) -> Option<(Option<std::time::SystemTime>, u64)> {
 const SHORTCUTS: [(&str, &[(&[&str], &str)]); 4] = [
     ("General", &[(&["Ctrl", "O"], "Open"), (&["Ctrl", ","], "Preferences"), (&["Ctrl", "?"], "Keyboard shortcuts"),
         (&["Ctrl", "W"], "Close the window"), (&["Ctrl", "Q"], "Quit")]),
-    ("View", &[(&["Ctrl", "T"], "Art or text only"), (&["F9"], "Effects sidebar"), (&["Ctrl", "Z"], "Undo the last change to the look"),
+    ("View", &[(&["Ctrl", "T"], "Art or text only"), (&["F9"], "Effects sidebar"), (&["F11"], "Full screen"),
+        (&["F10"], "Main menu"), (&["Ctrl", "Z"], "Undo the last change to the look"),
         (&["Ctrl", "M"], "Music on or off"), (&["Ctrl", "+"], "Zoom in"), (&["Ctrl", "−"], "Zoom out"), (&["Ctrl", "0"], "Default zoom"),
         (&["Ctrl", "Mouse wheel"], "Zoom"), (&["F5"], "Reload")]),
     ("Moving around", &[(&["←"], "Previous NFO"), (&["→"], "Next NFO"), (&["Space"], "Page down"),
@@ -1873,5 +1968,22 @@ mod tests {
         wheel(points, WHEEL_POINTS * 0.8, Modifiers::COMMAND);
         wheel(points, 1., Modifiers::NONE); // scrolling in between: a new start
         assert_eq!(wheel(points, WHEEL_POINTS * 0.8, Modifiers::COMMAND), 120);
+    }
+
+    #[test]
+    fn full_screen_puts_the_sidebar_away_and_back() {
+        let (ctx, mut app) = app();
+        let _ = ctx.run_ui(Default::default(), |_| {});
+        for open in [true, false] {
+            app.cfg.insert("sidebar".into(), json!(open));
+            app.full_changed(&ctx, true);
+            assert!(app.full && app.cfg["sidebar"] == false && app.sidebar_before == Some(json!(open)));
+            app.full_changed(&ctx, false);
+            assert!(!app.full && app.cfg["sidebar"] == open && app.sidebar_before.is_none());
+        }
+        app.full_changed(&ctx, true);
+        app.cfg.insert("sidebar".into(), json!(true)); // opened there
+        app.full_changed(&ctx, false);
+        assert_eq!(app.cfg["sidebar"], true);
     }
 }
