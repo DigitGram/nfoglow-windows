@@ -33,7 +33,8 @@ pub fn defaults() -> Cfg {
         "wobble": false, "wobble_amount": "mid", "stars_mode": "drift", "music_info": true,
         "maximized": false, "pulse_mode": "beat", "opening": "off", "text_glow": false,
         "neon_flicker": false, "sheen": false, "sparkle": false, "sparkle_amount": "some", "chroma": false,
-        "crt_mask": "lines", "smooth": false, "smooth_amount": "mid"
+        "crt_mask": "lines", "smooth": false, "smooth_amount": "mid",
+        "scroll_speed": "mid"
     }) else { unreachable!() };
     d
 }

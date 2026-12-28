@@ -47,7 +47,24 @@ const RAMPS: [[&str; 3]; 12] = [["#73f0ff", "#4d8cff", "#d94dff"], ["#fff36b", "
     ["#70a4b2", "#6c5eb5", "#6f3d86"], ["#1046a0", "#5b2bb5", "#b5179e"], ["#1f7a3a", "#127a7a", "#1046a0"], ["#b5281b", "#c2560f", "#8a1f5c"],
     ["#3a2bb5", "#1046a0", "#127a7a"]];
 
+const SCROLL_SPEEDS: [(&str, &str); 3] = [("slow", "Slow"), ("mid", "Normal"), ("fast", "Fast")]; // of the auto-scroll
 const MAIN_MENU: &str = "main-menu"; // the id of its popup, for F10
+const PRESS_ALONE: [Key; 8] = [Key::ShiftLeft, Key::ShiftRight, Key::ControlLeft, Key::ControlRight, Key::AltLeft, Key::AltRight, Key::SuperLeft, Key::SuperRight];
+
+/// Rows a second, so it looks the same at any zoom.
+fn scroll_rows(speed: &str) -> f32 {
+    match speed {
+        "slow" => 1.5,
+        "fast" => 6.,
+        _ => 3.,
+    }
+}
+
+/// The auto-scroll while it runs: how far it is, and what the page shows of it (whole pixels), both in points.
+struct Crawl {
+    at: f32,
+    shown: f32,
+}
 
 /// Styles: a few looks that set all the effects at once; the theme is left alone.
 fn styles() -> [(&'static str, Value); 6] {
@@ -125,6 +142,8 @@ struct App {
     last_change: (String, f64),
     shortcuts: bool, // the keyboard shortcuts window is open
     ask_name: Option<&'static str>, // an export would have replaced an NFO: ask for another name (the suffix)
+    crawl: Option<Crawl>,
+    click_done: bool, // the press of this click stopped the auto-scroll: it opens no link
     full: bool,       // full screen
     sidebar_before: Option<Value>, // cfg["sidebar"] outside full screen: that one is saved
     pointer_moved: f64, // when, in full screen
@@ -296,6 +315,8 @@ impl App {
             last_change: (String::new(), -9.),
             shortcuts: false,
             ask_name: None,
+            crawl: None,
+            click_done: false,
             full: false,
             sidebar_before: None,
             pointer_moved: 0.,
@@ -581,6 +602,7 @@ impl App {
             let recent: Vec<Value> = [json!(this)].into_iter().chain(self.cfg["recent"].as_array().unwrap().iter().filter(|p| **p != this).cloned()).take(10).collect();
             self.set(ctx, "recent", json!(recent));
         }
+        self.crawl = None;
         self.reload(ctx);
         self.scroll_to = Some(Vec2::ZERO);
         self.resize = resize;
@@ -610,7 +632,11 @@ impl App {
         let Some(path) = self.path.clone() else { return };
         let (top, shown) = (self.offset, self.members.get(self.member).cloned());
         if let Some(file) = self.open(ctx, &path, shown.as_deref().map(|name| (self.member, name)), false) {
+            let crawl = self.crawl.take();
             self.show(ctx, &path, file, false, false);
+            if crawl.is_some() {
+                (self.crawl, self.opening) = (crawl, None); // the auto-scroll goes on
+            }
         }
         self.scroll_to = Some(top);
     }
@@ -704,7 +730,9 @@ impl App {
         self.text_only = on;
         self.opening = None; // text only: a calm page
         self.reload(ctx);
-        self.scroll_to = Some(Vec2::ZERO);
+        if self.crawl.is_none() {
+            self.scroll_to = Some(Vec2::ZERO);
+        }
     }
 
     fn zoom_step(&mut self, direction: i64) {
@@ -781,6 +809,7 @@ impl App {
     fn step(&mut self, direction: isize) {
         let n = self.page.matches.len();
         if n > 0 {
+            self.crawl = None;
             self.page.current = (self.page.current + n).wrapping_add_signed(direction) % n;
             self.show_match();
         }
@@ -862,6 +891,9 @@ impl App {
         if hit(Modifiers::NONE, Key::F9) {
             self.change(ctx, "sidebar", json!(self.cfg["sidebar"] != true));
         }
+        if hit(Modifiers::NONE, Key::F8) && self.path.is_some() {
+            self.toggle_crawl(ctx);
+        }
         if hit(Modifiers::NONE, Key::F10) {
             egui::Popup::toggle_id(ctx, egui::Id::new(MAIN_MENU));
         }
@@ -869,6 +901,12 @@ impl App {
             self.set_full(ctx, !self.full);
         }
         if !egui::Popup::is_any_open(ctx) { // else the keys are for the menu
+            // any key left but Ctrl and the like stops the auto-scroll; Space and Esc do nothing more then
+            let pressed = |e: &egui::Event| matches!(e, egui::Event::Key { key, pressed: true, .. } if !PRESS_ALONE.contains(key));
+            if !typing && ctx.input(|i| i.events.iter().any(pressed)) && self.crawl.take().is_some() {
+                hit(Modifiers::NONE, Key::Space);
+                hit(Modifiers::NONE, Key::Escape);
+            }
             if self.search.is_some() && hit(Modifiers::NONE, Key::Escape) {
                 self.search = None;
                 self.page.find("");
@@ -929,7 +967,7 @@ impl App {
         }
     }
 
-    // ------------------------------------------------------------ full screen
+    // ------------------------------------------------------------ full screen and auto-scroll
 
     fn set_full(&self, ctx: &egui::Context, on: bool) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
@@ -1006,6 +1044,45 @@ impl App {
         let rest = self.pointer_moved + 2. - now;
         if rest > 0. {
             ctx.request_repaint_after_secs(rest as f32); // to hide the pointer then
+        }
+    }
+
+    /// The auto-scroll: the NFO runs upwards like the credits of a film, from where it is or, at its end, from the top.
+    fn toggle_crawl(&mut self, ctx: &egui::Context) {
+        if self.crawl.take().is_some() {
+            return;
+        }
+        self.opening = None;
+        let bottom = self.content.y - self.visible.y;
+        if bottom < 1. {
+            return self.toast(ctx, tr("The whole NFO is already in view"), 2.);
+        }
+        let at = if self.offset.y > bottom - 1. { 0. } else { self.offset.y };
+        self.scroll_to = Some(Vec2::new(self.offset.x, at));
+        self.crawl = Some(Crawl { at, shown: at });
+        ctx.memory_mut(|m| m.focused().map(|id| m.surrender_focus(id))); // the keys are for the page and stop it
+    }
+
+    /// One frame of the auto-scroll. bottom: how far the page can scroll.
+    fn crawl_on(&mut self, ctx: &egui::Context, seconds: f32, bottom: f32) {
+        let Some(crawl) = &mut self.crawl else { return };
+        if ctx.input(|i| i.viewport().visible()) == Some(false) {
+            return; // nobody sees it: it waits, and the screen may go dark
+        }
+        let here = self.scroll_to.unwrap_or(self.offset);
+        if (here.y - crawl.shown).abs() > 0.01 {
+            crawl.at = here.y; // scrolled by hand meanwhile: go on from there
+        }
+        // a slow frame does not make it jump, and whole pixels of the screen keep the blocks sharp
+        crawl.at += seconds.min(0.1) * scroll_rows(self.cfg["scroll_speed"].as_str().unwrap_or("mid")) * self.cell.1;
+        let ppp = ctx.pixels_per_point();
+        crawl.shown = ((crawl.at * ppp).round() / ppp).min(bottom);
+        self.scroll_to = Some(Vec2::new(here.x, crawl.shown));
+        if crawl.shown >= bottom - 0.5 {
+            self.crawl = None;
+        } else {
+            keep_awake();
+            ctx.request_repaint();
         }
     }
 
@@ -1127,6 +1204,11 @@ impl App {
         let mut full = self.full;
         if ui.checkbox(&mut full, tr("Full screen")).changed() {
             self.set_full(&ctx, full);
+            ui.close();
+        }
+        let mut crawl = self.crawl.is_some();
+        if ui.add_enabled(open, egui::Checkbox::new(&mut crawl, tr("Auto-scroll"))).changed() {
+            self.toggle_crawl(&ctx);
             ui.close();
         }
         if ui.add_enabled(open, egui::Button::new(tr("Reload"))).clicked() {
@@ -1265,6 +1347,9 @@ impl App {
         if edit.changed() {
             self.find(&query);
             self.search = Some(query.clone());
+            if !self.page.matches.is_empty() {
+                self.crawl = None; // else the match would roll away
+            }
         }
         // Enter: the next match, with Shift the one before (the field keeps the focus)
         if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -1374,6 +1459,8 @@ impl App {
         }
         // the clock of everything that moves, and the effect on opening while it runs
         let now = ctx.input(|i| i.time);
+        let since = (now - self.opening_last) as f32;
+        self.crawl_on(&ctx, since, (size.y - ui.available_height()).max(0.));
         let chars = fx::total_chars(&self.page);
         // The effect has a clock of its own that never moves more than 1/15 s per frame: the first frames of a window are
         // slow, and by the clock on the wall a part of the effect was gone before the picture showed (as in NfoGlow for Linux)
@@ -1437,6 +1524,9 @@ impl App {
             if response.hovered() {
                 ctx.set_cursor_icon(if link.is_some() { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Text });
             }
+            if response.contains_pointer() && ctx.input(|i| i.pointer.primary_pressed()) {
+                self.click_done = self.crawl.take().is_some();
+            }
             match response.interact_pointer_pos().map(cell) {
                 Some(at) if response.drag_started() => (self.drag_from, self.page.sel) = (Some(at), None),
                 Some(at) if response.dragged() => {
@@ -1476,7 +1566,7 @@ impl App {
                 self.page.sel = None;
                 if self.opening.as_ref().is_some_and(|o| !["glitch", "fade"].contains(&o.0.as_str())) {
                     self.opening = None; // a click ends the effect on opening
-                } else if let Some(url) = link {
+                } else if let Some(url) = link.filter(|_| !self.click_done) {
                     let url = if url.to_lowercase().starts_with("www.") { format!("https://{url}") } else { url };
                     ctx.open_url(egui::OpenUrl::new_tab(url));
                 }
@@ -1628,6 +1718,15 @@ impl eframe::App for App {
     }
 }
 
+/// The screen does not go dark for another while. Called in every frame that needs it, so there is nothing to undo.
+fn keep_awake() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Power::{SetThreadExecutionState, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED};
+        SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+    }
+}
+
 /// When a file was written and how big it is, to notice that it changed.
 fn stamp(path: &Path) -> Option<(Option<std::time::SystemTime>, u64)> {
     path.metadata().ok().map(|m| (m.modified().ok(), m.len()))
@@ -1638,8 +1737,8 @@ fn stamp(path: &Path) -> Option<(Option<std::time::SystemTime>, u64)> {
 const SHORTCUTS: [(&str, &[(&[&str], &str)]); 4] = [
     ("General", &[(&["Ctrl", "O"], "Open"), (&["Ctrl", ","], "Preferences"), (&["Ctrl", "?"], "Keyboard shortcuts"),
         (&["Ctrl", "W"], "Close the window"), (&["Ctrl", "Q"], "Quit")]),
-    ("View", &[(&["Ctrl", "T"], "Art or text only"), (&["F9"], "Effects sidebar"), (&["F11"], "Full screen"),
-        (&["F10"], "Main menu"), (&["Ctrl", "Z"], "Undo the last change to the look"),
+    ("View", &[(&["Ctrl", "T"], "Art or text only"), (&["F9"], "Effects sidebar"), (&["F11"], "Full screen"), (&["F8"], "Auto-scroll"),
+        (&["Esc"], "Stop auto-scroll, leave full screen"), (&["F10"], "Main menu"), (&["Ctrl", "Z"], "Undo the last change to the look"),
         (&["Ctrl", "M"], "Music on or off"), (&["Ctrl", "+"], "Zoom in"), (&["Ctrl", "−"], "Zoom out"), (&["Ctrl", "0"], "Default zoom"),
         (&["Ctrl", "Mouse wheel"], "Zoom"), (&["F5"], "Reload")]),
     ("Moving around", &[(&["←"], "Previous NFO"), (&["→"], "Next NFO"), (&["Space"], "Page down"),
@@ -1793,7 +1892,8 @@ fn main() -> eframe::Result {
         }
     }
     let languages: Vec<&str> = ["auto"].into_iter().chain(i18n::LANGUAGES.map(|l| l.0)).collect();
-    let choices = [core::LOOK_CHOICES, &[("encoding", core::ENCODINGS), ("language", &languages)]].concat();
+    let speeds = SCROLL_SPEEDS.map(|s| s.0);
+    let choices = [core::LOOK_CHOICES, &[("encoding", core::ENCODINGS), ("language", &languages), ("scroll_speed", &speeds)]].concat();
     if let [flag, from, to] = &args[..] {
         if flag == "--export" {
             // an NFO as a PNG or PDF without a window, in the look of the settings
@@ -2005,6 +2105,63 @@ mod tests {
             page_frame(&ctx, &mut app, i as f64 / 30., vec![]);
         }
         (ctx, app)
+    }
+
+    #[test]
+    fn the_auto_scroll_runs_to_the_end_and_starts_over_from_there() {
+        let (ctx, mut app) = app_with(&"line\n".repeat(60));
+        page_frame(&ctx, &mut app, 1., press(Key::F8, Modifiers::NONE));
+        assert!(app.crawl.is_some());
+        let mut time = 1.;
+        for _ in 0..30 {
+            time += 1. / 30.;
+            page_frame(&ctx, &mut app, time, vec![]);
+        }
+        let rows = app.offset.y / app.cell.1;
+        assert!((2.9..3.4).contains(&rows), "{rows} rows in a second");
+        app.cfg.insert("scroll_speed".into(), json!("fast"));
+        for _ in 0..30 * 15 {
+            time += 1. / 30.;
+            page_frame(&ctx, &mut app, time, vec![]);
+        }
+        assert!(app.crawl.is_none() && app.offset.y >= app.content.y - app.visible.y - 1.);
+        page_frame(&ctx, &mut app, time + 0.1, press(Key::F8, Modifiers::NONE));
+        page_frame(&ctx, &mut app, time + 0.2, vec![]);
+        assert!(app.crawl.is_some() && app.offset.y < 2. * app.cell.1);
+    }
+
+    #[test]
+    fn any_key_or_click_stops_the_auto_scroll_and_does_nothing_else() {
+        let (ctx, mut app) = app_with(&"line\n".repeat(60));
+        app.full = true;
+        let mut time = 1.;
+        let mut step = |app: &mut App, events| {
+            time += 0.05;
+            page_frame(&ctx, app, time, events);
+        };
+        for key in [Key::Space, Key::Escape, Key::ArrowDown] {
+            step(&mut app, press(Key::F8, Modifiers::NONE));
+            step(&mut app, press(Key::ShiftLeft, Modifiers::NONE));
+            assert!(app.crawl.is_some(), "Shift alone changes nothing");
+            let before = app.offset.y;
+            step(&mut app, press(key, Modifiers::NONE));
+            step(&mut app, vec![]);
+            assert!(app.crawl.is_none(), "{key:?}");
+            assert!(key == Key::ArrowDown || app.offset.y - before < app.cell.1, "{key:?} scrolls no page");
+        }
+        step(&mut app, press(Key::F8, Modifiers::NONE));
+        let pos = Pos2::new(400., 200.);
+        step(&mut app, vec![egui::Event::PointerMoved(pos)]);
+        assert!(app.crawl.is_some());
+        step(&mut app, vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+        assert!(app.crawl.is_none() && app.click_done);
+    }
+
+    #[test]
+    fn a_page_in_full_view_does_not_scroll() {
+        let (ctx, mut app) = app_with("one line");
+        page_frame(&ctx, &mut app, 1., press(Key::F8, Modifiers::NONE));
+        assert!(app.crawl.is_none() && app.toast.is_some());
     }
 
     #[test]

@@ -6,7 +6,7 @@
 use crate::i18n::{self, tr};
 use crate::sidebar::{Asks, ANIMATION, EFFECTS, GENERAL};
 use crate::ui::{self, Icon};
-use crate::{core, App, CUSTOM_COLORS, ENCODINGS, THEMES, THEME_RAMPS};
+use crate::{core, App, CUSTOM_COLORS, ENCODINGS, SCROLL_SPEEDS, THEMES, THEME_RAMPS};
 use eframe::egui::{self, RichText, Ui, Vec2};
 use serde_json::{json, Value};
 
@@ -109,6 +109,10 @@ impl App {
                 if !on {
                     asks.changes.push(("recent", json!([])));
                 }
+            }
+            ui::divider(ui);
+            if let Some(speed) = ui::combo_row(ui, &tr("Auto-scroll speed"), None, true, cfg["scroll_speed"].as_str().unwrap_or("mid"), &options(&SCROLL_SPEEDS)) {
+                asks.changes.push(("scroll_speed", json!(speed)));
             }
             ui::divider(ui);
             if let Some(key) = ui::combo_row(ui, &tr("Encoding"), None, true, cfg["encoding"].as_str().unwrap_or("auto"), &options(&ENCODINGS)) {
