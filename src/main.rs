@@ -454,7 +454,6 @@ impl App {
     }
 
     /// Keep the music going: the next track (announced by a short note), the fades, the beat for the pulse.
-    /// shortcut: it runs with the window's frames; minimised, a track that ends may wait for the window to come back.
     fn music_frame(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         let dt = (now - std::mem::replace(&mut self.last_frame, now)).clamp(0., 0.5) as f32;
@@ -1430,6 +1429,11 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Before every frame, also of a minimized window, whose ui() is not called: what goes on without being seen.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.music_frame(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if std::mem::take(&mut self.new_fonts) {
@@ -1485,7 +1489,6 @@ impl eframe::App for App {
         self.watch(&ctx);
         self.shortcuts_window(&ctx);
         self.other_name_window(&ctx);
-        self.music_frame(&ctx);
         self.settings_window(&ctx);
         self.about_window(&ctx);
         let bar = egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(8, 6));
