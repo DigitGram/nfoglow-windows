@@ -116,6 +116,7 @@ struct App {
     resize: bool,   // fit the window to the page at the next frame
     sidebar_was: Option<bool>, // whether the sidebar was open at the last frame: the window grows and shrinks with it
     width_before: Option<f32>, // the width of the window before the sidebar made it wider
+    grown: bool, // the window has the sidebar's width in it (when maximized: once it is restored)
     settle: u8,        // frames in which the window is still kept inside the screen (see fit_to_screen)
     settle_until: f64, // the latest time (egui time) for that, however slow the frames are; -1: not started yet
     drag_from: Option<page::Cell>,
@@ -248,6 +249,7 @@ impl App {
         App {
             zoom: cfg["zoom"].as_i64().unwrap_or(100).clamp(30, 250),
             maximize: if cfg["maximized"] == true { 60 } else { 0 },
+            grown: cfg["sidebar"] == true,
             cfg,
             page: Page::default(),
             page_id: 0,
@@ -949,6 +951,30 @@ impl App {
         self.sidebar_was = Some(self.cfg["sidebar"] == true); // the window keeps its size
     }
 
+    /// The sidebar takes its width from the window, not from the page: opened, the window grows by it (as far as the screen
+    /// allows), closed, it shrinks back. A maximized window or full screen keeps its size.
+    fn fit_sidebar(&mut self, ctx: &egui::Context) {
+        let sidebar = self.cfg["sidebar"] == true;
+        if self.sidebar_was.replace(sidebar).is_none_or(|was| was == sidebar) || self.full {
+            return;
+        }
+        let info = ctx.input(|i| i.viewport().clone());
+        // after a change while it was maximized, the window may have the right width already
+        let Some(inner) = info.inner_rect.filter(|_| !info.maximized.unwrap_or(false) && sidebar != self.grown) else { return };
+        let width = if sidebar {
+            self.width_before = Some(inner.width());
+            inner.width() + SIDEBAR
+        } else {
+            // back to the width before, also when the screen edge let it grow by less (made narrower by hand meanwhile:
+            // just the sidebar off)
+            let narrower = inner.width() - SIDEBAR;
+            self.width_before.take().filter(|&b| narrower < b && inner.width() >= b).unwrap_or(narrower).max(420.)
+        };
+        self.grown = sidebar;
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(width, inner.height())));
+        (self.settle, self.settle_until) = (SETTLE_FRAMES, ctx.input(|i| i.time) + SETTLE_SECONDS);
+    }
+
     /// The command bar. In full screen it slides over the NFO when the pointer touches the top edge, until it leaves the
     /// bar, and stays while a menu is open. A resting pointer is hidden there after two seconds.
     fn top_bar(&mut self, ui: &mut egui::Ui) {
@@ -1332,6 +1358,7 @@ impl App {
                 want.y += 2. * (core::C64_FRAME * want.x).round();
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize((want + bars).min(screen).max(Vec2::new(600., 420.))));
+            self.grown = self.cfg["sidebar"] == true;
             (self.settle, self.settle_until) = (SETTLE_FRAMES, ctx.input(|i| i.time) + SETTLE_SECONDS);
         }
         // the clock of everything that moves, and the effect on opening while it runs
@@ -1543,26 +1570,7 @@ impl eframe::App for App {
         } else if !full && self.cfg["maximized"] != maximized {
             self.set(&ctx, "maximized", json!(maximized));
         }
-        // the sidebar takes its width from the window, not from the page: opened, the window grows by it (as far as the
-        // screen allows), closed, it shrinks back
-        let sidebar = self.cfg["sidebar"] == true;
-        if let Some(was) = self.sidebar_was.replace(sidebar).filter(|&was| was != sidebar) {
-            let (info, floor) = (ctx.input(|i| i.viewport().clone()), 420.);
-            if !info.maximized.unwrap_or(false) && !info.fullscreen.unwrap_or(false) {
-                if let Some(inner) = info.inner_rect {
-                    // closed: back to the width before, also when the screen edge let it grow by less (made narrower by
-                    // hand meanwhile: just the sidebar off)
-                    let narrower = inner.width() - SIDEBAR;
-                    let before = self.width_before.take().filter(|&b| narrower < b && inner.width() >= b);
-                    let width = if was { before.unwrap_or(narrower).max(floor) } else { inner.width() + SIDEBAR };
-                    if !was {
-                        self.width_before = Some(inner.width());
-                    }
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(width, inner.height())));
-                    (self.settle, self.settle_until) = (SETTLE_FRAMES, ctx.input(|i| i.time) + SETTLE_SECONDS);
-                }
-            }
-        }
+        self.fit_sidebar(&ctx);
         // for a moment after the start and after every resize: no bigger than the screen the taskbar leaves, not over its edge
         let clock = ctx.input(|i| i.time);
         if self.settle_until < 0. {
@@ -1985,5 +1993,49 @@ mod tests {
         app.cfg.insert("sidebar".into(), json!(true)); // opened there
         app.full_changed(&ctx, false);
         assert_eq!(app.cfg["sidebar"], true);
+    }
+
+    /// The width the window is asked to take when the sidebar is as in the settings now.
+    fn width_after(ctx: &egui::Context, app: &mut App, width: f32, maximized: bool) -> Option<f32> {
+        let inner_rect = Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 600.)));
+        let info = egui::ViewportInfo { inner_rect, maximized: Some(maximized), ..Default::default() };
+        let input = egui::RawInput { viewports: std::iter::once((egui::ViewportId::ROOT, info)).collect(), ..Default::default() };
+        let out = ctx.run_ui(input, |ui| app.fit_sidebar(&ui.ctx().clone()));
+        out.viewport_output[&egui::ViewportId::ROOT].commands.iter().find_map(|c| if let egui::ViewportCommand::InnerSize(size) = c { Some(size.x) } else { None })
+    }
+
+    #[test]
+    fn the_window_gives_back_only_the_width_it_took_for_the_sidebar() {
+        let (ctx, mut app) = app();
+        let set = |app: &mut App, open: bool, width, maximized| {
+            app.cfg.insert("sidebar".into(), json!(open));
+            width_after(&ctx, app, width, maximized)
+        };
+        assert_eq!(set(&mut app, false, 800., false), None);
+        assert_eq!(set(&mut app, true, 800., false), Some(800. + SIDEBAR));
+        assert_eq!(set(&mut app, false, 800. + SIDEBAR, false), Some(800.));
+        // opened in full screen: the window has not grown
+        app.full_changed(&ctx, true);
+        assert_eq!(set(&mut app, true, 1900., false), None);
+        app.full_changed(&ctx, false);
+        assert_eq!(set(&mut app, false, 800., false), None);
+        // full screen with a sidebar that was open before
+        assert_eq!(set(&mut app, true, 800., false), Some(800. + SIDEBAR));
+        app.full_changed(&ctx, true);
+        app.full_changed(&ctx, false);
+        assert_eq!(set(&mut app, false, 800. + SIDEBAR, false), Some(800.));
+        // opened while maximized: the same
+        assert_eq!(set(&mut app, true, 1900., true), None);
+        assert_eq!(set(&mut app, false, 800., false), None);
+        // closed and opened again while maximized: the restored window still has the width
+        assert_eq!(set(&mut app, true, 800., false), Some(800. + SIDEBAR));
+        assert_eq!(set(&mut app, false, 1900., true), None);
+        assert_eq!(set(&mut app, true, 1900., true), None);
+        assert_eq!(set(&mut app, false, 800. + SIDEBAR, false), Some(800.));
+        // only closed while maximized: opened later, it does not grow a second time
+        assert_eq!(set(&mut app, true, 800., false), Some(800. + SIDEBAR));
+        assert_eq!(set(&mut app, false, 1900., true), None);
+        assert_eq!(set(&mut app, true, 800. + SIDEBAR, false), None);
+        assert_eq!(set(&mut app, false, 800. + SIDEBAR, false), Some(800.));
     }
 }
