@@ -93,6 +93,45 @@ impl Source for Tracker {
     }
 }
 
+/// A piece of music: a built-in one by its number, or a file.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Song {
+    Builtin(usize),
+    File(PathBuf),
+}
+
+impl Song {
+    pub fn open(&self) -> Result<Box<dyn Source + Send>, String> {
+        let path = match self {
+            Song::Builtin(i) => return Ok(Box::new(rodio::Decoder::try_from(std::io::Cursor::new(BUILTIN[*i])).map_err(|e| e.to_string())?)),
+            Song::File(path) => path,
+        };
+        if let Some(suffix) = TRACKERS.iter().find(|s| path.to_string_lossy().to_lowercase().ends_with(*s)) {
+            return Ok(Box::new(Tracker::new(&std::fs::read(path).map_err(|e| e.to_string())?, suffix)?));
+        }
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        Ok(Box::new(rodio::Decoder::try_from(file).map_err(|e| e.to_string())?))
+    }
+}
+
+/// The tracks of a folder, or the built-in ones when it has none.
+pub fn songs(folder: &str) -> Vec<Song> {
+    let files = if folder.is_empty() { Vec::new() } else { tracks(Path::new(folder)) };
+    if files.is_empty() { (0..BUILTIN.len()).map(Song::Builtin).collect() } else { files.into_iter().map(Song::File).collect() }
+}
+
+pub fn shuffle<T>(list: &mut [T], seed: &mut u64) {
+    for i in (1..list.len()).rev() {
+        *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        list.swap(i, (*seed >> 33) as usize % (i + 1));
+    }
+}
+
+/// A seed from the clock of the computer.
+pub fn seed() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64)
+}
+
 /// The audio files of a folder, sorted by name.
 pub fn tracks(folder: &Path) -> Vec<PathBuf> {
     let low = |p: &PathBuf| p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
@@ -270,7 +309,7 @@ fn file_time(p: f32) -> f32 {
 pub struct Player {
     _device: Option<rodio::MixerDeviceSink>, // the sound stops when it is dropped
     out: rodio::Player,
-    queue: Vec<PathBuf>, // the tracks of the folder; empty: the built-in ones
+    queue: Vec<Song>,
     order: Vec<usize>,
     current: Option<usize>,
     length: Option<f32>, // seconds of the track that plays
@@ -298,20 +337,20 @@ impl Player {
     }
 
     fn with(out: rodio::Player, device: Option<rodio::MixerDeviceSink>) -> Self {
-        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
         Player { _device: device, out, queue: Vec::new(), order: Vec::new(), current: None, length: None, playing: false, shuffle: true,
-            fade: true, fade_in: 1., off: None, volume: 0.6, errors: 0, started: None, seed, levels: Arc::default(), beat: Beat::new(), grids: grids() }
+            fade: true, fade_in: 1., off: None, volume: 0.6, errors: 0, started: None, seed: seed(), levels: Arc::default(), beat: Beat::new(), grids: grids() }
     }
 
-    fn count(&self) -> usize {
-        if self.queue.is_empty() { BUILTIN.len() } else { self.queue.len() }
+    /// What plays now.
+    pub fn song(&self) -> Option<&Song> {
+        self.queue.get(self.current?).filter(|_| self.playing)
     }
 
     /// Play the tracks of a folder, or the built-in ones when it has none. fade: start quietly (nothing blares
     /// out of the speakers) and let every track end softly.
     pub fn play(&mut self, folder: &str, shuffle: bool, volume: f32, fade: bool) {
         self.stop(false);
-        self.queue = if folder.is_empty() { Vec::new() } else { tracks(Path::new(folder)) };
+        self.queue = songs(folder);
         (self.playing, self.shuffle, self.volume, self.fade, self.errors) = (true, shuffle, volume, fade, 0);
         self.fade_in = if fade { 0. } else { 1. };
         self.order.clear();
@@ -321,44 +360,32 @@ impl Player {
     /// another one than before.
     fn next(&mut self) -> Option<(usize, usize, Option<String>)> {
         if self.order.is_empty() {
-            self.order = (0..self.count()).collect();
+            self.order = (0..self.queue.len()).collect();
             if self.shuffle {
-                for i in (1..self.order.len()).rev() {
-                    self.seed = self.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                    self.order.swap(i, (self.seed >> 33) as usize % (i + 1));
-                }
+                shuffle(&mut self.order, &mut self.seed);
             }
             self.order.reverse(); // taken from the end
         }
         let track = self.order.pop()?;
         let levels = self.levels.clone();
-        let loaded = if self.queue.is_empty() {
-            // the intro once and then the loop, as one piece: no gap
-            rodio::Decoder::try_from(std::io::Cursor::new(BUILTIN[track])).map_err(|e| e.to_string()).map(|decoder| {
-                let (channels, rate) = (decoder.channels(), decoder.sample_rate());
-                let samples: Vec<f32> = decoder.collect();
-                let played = looped(&samples, rate.get() as usize * channels.get() as usize);
-                self.length = Some(played.len() as f32 / (rate.get() as f32 * channels.get() as f32));
-                self.out.append(Meter { inner: rodio::buffer::SamplesBuffer::new(channels, rate, played), window: Vec::new(), levels });
-            })
-        } else if let Some(suffix) = TRACKERS.iter().find(|s| self.queue[track].to_string_lossy().to_lowercase().ends_with(*s)) {
-            std::fs::read(&self.queue[track]).map_err(|e| e.to_string()).and_then(|bytes| Tracker::new(&bytes, suffix)).map(|tracker| {
-                self.length = Some(tracker.length);
-                self.out.append(Meter { inner: tracker, window: Vec::new(), levels });
-            })
-        } else {
-            std::fs::File::open(&self.queue[track]).map_err(|e| rodio::decoder::DecoderError::IoError(e.to_string())).and_then(rodio::Decoder::try_from).map(|decoder| {
-                self.length = decoder.total_duration().map(|d| d.as_secs_f32());
-                self.out.append(Meter { inner: decoder, window: Vec::new(), levels });
-            }).map_err(|e| e.to_string())
-        };
-        if loaded.is_err() {
+        let Ok(source) = self.queue[track].open() else {
             self.errors += 1; // e.g. a file that is no music: skip it
             return None;
+        };
+        self.length = source.total_duration().map(|d| d.as_secs_f32());
+        if let Song::Builtin(_) = self.queue[track] {
+            // the intro once and then the loop, as one piece: no gap
+            let (channels, rate) = (source.channels(), source.sample_rate());
+            let per_second = rate.get() as usize * channels.get() as usize;
+            let played = looped(&source.collect::<Vec<f32>>(), per_second);
+            self.length = Some(played.len() as f32 / per_second as f32);
+            self.out.append(Meter { inner: rodio::buffer::SamplesBuffer::new(channels, rate, played), window: Vec::new(), levels });
+        } else {
+            self.out.append(Meter { inner: source, window: Vec::new(), levels });
         }
         self.started = Some(Instant::now());
-        let name = self.queue.get(track).map(|p| p.file_stem().unwrap_or_default().to_string_lossy().replace('_', " "));
-        (self.current.replace(track) != Some(track)).then_some((track + 1, self.count(), name)) // one track on repeat is announced once
+        let name = if let Song::File(p) = &self.queue[track] { Some(p.file_stem().unwrap_or_default().to_string_lossy().replace('_', " ")) } else { None };
+        (self.current.replace(track) != Some(track)).then_some((track + 1, self.queue.len(), name)) // one track on repeat is announced once
     }
 
     /// Call it often (dt: the seconds since the last call): the fades, and the next track when one has ended.
@@ -381,7 +408,7 @@ impl Player {
                 self.errors = if since.elapsed().as_secs_f32() > 0.5 { 0 } else { self.errors + 1 };
             }
             // two rounds: shuffled, the one good track may come first in one round and last in the next
-            if self.errors >= 2 * self.count() {
+            if self.errors >= 2 * self.queue.len() {
                 self.stop(false); // a row of tracks that failed or were over at once (empty files): nothing plays
                 return None;
             }
@@ -402,7 +429,7 @@ impl Player {
             self.beat.feed(db);
         }
         // a built-in track follows its measured beat grid; music of your own the loudness
-        if let (true, true, Some(grid)) = (self.playing, self.queue.is_empty(), self.current.and_then(|t| self.grids.get(t))) {
+        if let Some(grid) = self.song().and_then(|s| if let Song::Builtin(i) = s { self.grids.get(*i) } else { None }) {
             return Some(grid.at(file_time(self.out.get_pos().as_secs_f32())));
         }
         self.playing.then_some(self.beat.value)
