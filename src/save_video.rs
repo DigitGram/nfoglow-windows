@@ -2,7 +2,7 @@
 // Copyright (C) 2026 DigitGram
 //! Saving the open NFO as a video: a few choices, the name of the file, and the progress with a way to stop. Ported from
 //! ui_clip.py of NfoGlow for Linux.
-use crate::clip::{Job, Order, Scene, Source, Video};
+use crate::clip::{Job, Order, Scene, Source, Timing, Video};
 use crate::i18n::tr;
 use crate::music::{self, Song};
 use crate::settings::options;
@@ -18,7 +18,7 @@ pub struct SaveVideo {
     size: &'static str,
     speed: String,
     music: bool,
-    length: Option<(String, bool, f32)>, // for this speed: whether the page rolls, and the seconds of the video
+    time: Option<Timing>,
     name: String, // what the file dialog suggests
     path: PathBuf,
     before: Option<Stamp>, // of a file that was there when its name was chosen
@@ -55,7 +55,7 @@ impl App {
             size: SIZES[0].0,
             speed: self.cfg["scroll_speed"].as_str().unwrap_or("mid").into(),
             music: self.cfg["music"] == true,
-            length: None,
+            time: None,
             name: export::export_name(&self.name, ".mp4"),
             path: PathBuf::new(),
             before: None,
@@ -99,11 +99,10 @@ impl App {
             }
             return;
         }
-        if save.length.as_ref().is_none_or(|l| l.0 != save.speed) {
-            let scene = Scene::new(&save.source, SIZES[0].2[1], scroll_rows(&save.speed), String::new(), None);
-            save.length = Some((save.speed.clone(), scene.rolls(), scene.seconds()));
-        }
-        let (_, rolls, seconds) = *save.length.as_ref().unwrap();
+        let rows = scroll_rows(&save.speed);
+        let time = save.time.get_or_insert_with(|| Scene::new(&save.source, SIZES[0].2[1], rows, String::new(), None).time());
+        time.rows = rows;
+        let time = *time;
         let (mut go, mut cancel) = (false, false);
         let modal = egui::Modal::new(egui::Id::new("save-video")).show(ctx, |ui| {
             ui.set_width(460.);
@@ -116,7 +115,7 @@ impl App {
                 if let Some(size) = ui::combo_row(ui, &tr("Size"), None, true, save.size, &sizes) {
                     save.size = size;
                 }
-                if rolls { // a short NFO stands still
+                if time.rolls() { // a short NFO stands still
                     ui::divider(ui);
                     if let Some(speed) = ui::combo_row(ui, &tr("Speed"), None, true, &save.speed, &options(&SCROLL_SPEEDS)) {
                         save.speed = speed.into();
@@ -127,7 +126,7 @@ impl App {
                     save.music = on;
                 }
                 ui::divider(ui);
-                let whole = seconds.round() as u32;
+                let whole = time.seconds().round() as u32;
                 ui::row(ui, &tr("Length"), None, true, |ui| ui.label(format!("{}:{:02}", whole / 60, whole % 60)));
             });
             ui.add_space(12.);

@@ -32,14 +32,36 @@ pub struct Source {
     pub text_only: bool,
 }
 
+/// How long the page of a video is on show.
+#[derive(Clone, Copy, Default)]
+pub struct Timing {
+    intro: f32, // seconds of the opening effect
+    way: f32,   // points to roll
+    row: f32,   // the height of a row in points
+    pub rows: f32, // how many roll by in a second
+}
+
+impl Timing {
+    pub fn rolls(&self) -> bool {
+        self.way > 0.
+    }
+
+    pub fn seconds(&self) -> f32 {
+        self.intro + (2. * HOLD + self.way / (self.rows * self.row)).max(STILL)
+    }
+
+    /// How far the page has rolled.
+    fn rolled(&self, t: f32) -> f32 {
+        ((t - self.intro - HOLD).max(0.) * self.rows * self.row).min(self.way)
+    }
+}
+
 /// The page of the video at any moment, drawn by the view of the window.
 pub struct Scene {
     ctx: egui::Context,
     app: App,
     ppp: f32,
-    intro: f32, // seconds of the opening effect
-    way: f32,   // points to roll
-    speed: f32, // points a second
+    time: Timing,
     credit: String, // the last line of the video
     textures: egui::TexturesDelta, // that the graphics card does not have yet
 }
@@ -53,24 +75,23 @@ impl Scene {
         (app.data, app.name, app.path) = (source.data.clone(), source.name.clone(), source.path.clone());
         (app.text_only, app.fit, app.in_video) = (source.text_only, true, true);
         crate::set_fonts(&ctx, source.cfg["font"].as_str().unwrap_or(core::FONT), crate::east_asian_font(&app.page));
-        let mut scene = Scene { ctx, app, ppp: height as f32 / POINTS.y, intro: 0., way: 0., speed: 1., credit, textures: Default::default() };
+        let mut scene = Scene { ctx, app, ppp: height as f32 / POINTS.y, time: Timing::default(), credit, textures: Default::default() };
         for _ in 0..2 {
             scene.layout(0.); // the fonts are there after the first frame
         }
         let kind = source.cfg["opening"].as_str().filter(|k| *k != "off" && !source.text_only);
-        scene.way = (scene.app.content.y - scene.app.visible.y).max(0.);
-        scene.speed = rows * scene.app.cell.1;
-        scene.intro = kind.map_or(0., |k| fx::opening_end(k, &source.name, fx::total_chars(&scene.app.page)));
+        scene.time = Timing {
+            intro: kind.map_or(0., |k| fx::opening_end(k, &source.name, fx::total_chars(&scene.app.page))),
+            way: (scene.app.content.y - scene.app.visible.y).max(0.),
+            row: scene.app.cell.1,
+            rows,
+        };
         scene.app.opening = kind.map(|k| (k.to_string(), f64::NAN));
         scene
     }
 
-    pub fn rolls(&self) -> bool {
-        self.way > 0.
-    }
-
-    pub fn seconds(&self) -> f32 {
-        self.intro + (2. * HOLD + self.way / self.speed).max(STILL)
+    pub fn time(&self) -> Timing {
+        self.time
     }
 
     /// The shapes of this moment.
@@ -84,7 +105,7 @@ impl Scene {
             ..Default::default()
         };
         // whole pixels, so the blocks stay sharp
-        let y = ((t - self.intro - HOLD).max(0.) * self.speed).min(self.way);
+        let y = self.time.rolled(t);
         self.app.scroll_to = Some(Vec2::new(0., (y * self.ppp).round() / self.ppp));
         let alpha = self.credit_alpha(t);
         let out = self.ctx.run_ui(input, |ui| {
@@ -99,7 +120,7 @@ impl Scene {
 
     /// How strongly the name of the musician shows.
     fn credit_alpha(&self, t: f32) -> f32 {
-        if self.credit.is_empty() { 0. } else { ((t - self.seconds() + CREDIT) / 0.5).clamp(0., 1.) }
+        if self.credit.is_empty() { 0. } else { ((t - self.time.seconds() + CREDIT) / 0.5).clamp(0., 1.) }
     }
 }
 
@@ -354,7 +375,7 @@ impl Drop for Job {
 fn make(order: Order, window: &RenderState, done: &AtomicU32, stop: &AtomicBool) -> Result<Video, String> {
     let canvas = Canvas::new(window, order.size);
     let mut scene = Scene::new(&order.source, order.size[1], order.rows, String::new(), Some(canvas.rs.clone()));
-    let count = (scene.seconds() * FPS as f32).round() as usize;
+    let count = (scene.time.seconds() * FPS as f32).round() as usize;
     let seconds = count as f32 / FPS as f32;
     let track = if order.songs.is_empty() { None } else { Some(Track::first(&order.songs, seconds, stop)?) };
     if track.as_ref().is_some_and(|t| t.grid.is_some()) {
@@ -414,24 +435,25 @@ mod tests {
     #[test]
     fn a_page_rolls_from_its_top_to_its_end_and_a_short_one_stands_still() {
         let mut long = Scene::new(&source(&"line\n".repeat(100)), 720, 3., String::new(), None);
-        assert!(long.rolls());
-        assert!((long.seconds() - 2. * HOLD - long.way / long.speed).abs() < 0.01);
+        let time = long.time();
+        assert!(time.rolls());
+        assert!((time.seconds() - 2. * HOLD - time.way / (3. * time.row)).abs() < 0.01);
         let mut at = |t: f32| {
             long.layout(t);
             long.app.offset.y
         };
         let end = [at(0.), at(HOLD), at(HOLD + 1.), at(1000.)];
-        assert!(end[0] == 0. && end[1] == 0. && (end[2] / long.app.cell.1 - 3.).abs() < 0.1 && (end[3] - long.way).abs() < 1., "{end:?}");
+        assert!(end[0] == 0. && end[1] == 0. && (end[2] / long.app.cell.1 - 3.).abs() < 0.1 && (end[3] - time.way).abs() < 1., "{end:?}");
         let page = "x".repeat(78) + "\n";
         for rows in [1.5, 3., 6.] {
-            let little = Scene::new(&source(&page.repeat(24)), 1080, rows, String::new(), None);
+            let little = Scene::new(&source(&page.repeat(24)), 1080, rows, String::new(), None).time();
             assert!(little.rolls() && little.seconds() == STILL, "{} s", little.seconds()); // it rests longer at its end
         }
-        let short = Scene::new(&source("line"), 720, 3., String::new(), None);
+        let short = Scene::new(&source("line"), 720, 3., String::new(), None).time();
         assert!(!short.rolls() && short.seconds() == STILL);
         let mut opening = source("line");
         opening.cfg.insert("opening".into(), json!("modem"));
-        assert!(Scene::new(&opening, 720, 3., String::new(), None).intro > 0.);
+        assert!(Scene::new(&opening, 720, 3., String::new(), None).time.intro > 0.);
     }
 
     #[test]
