@@ -8,7 +8,8 @@ PDF export (`export.rs`) draws the same page on the processor, so it works witho
 `nfoglow --export FILE OUT.png`. Everything that moves runs on one clock, at 30 frames a second, and stops while nothing
 moves. A video (`clip.rs`) is drawn frame by frame by the same view, in an egui of its own and into a texture; building on
 Linux, `ffmpeg` stands in for the encoders of Windows. Settings are a JSON file in `%APPDATA%\NfoGlow`, in the same format as NfoGlow for Linux, so look codes
-(`nfoglow:1:...`) work in both. The translations are the `.po` files of NfoGlow for Linux in `po/`, built into the program.
+(`nfoglow:1:...`) work in both. The translations are the `.po` files of NfoGlow for Linux in `po/`, built into the program;
+the few messages that only the Windows version has are in `i18n.rs`.
 
 NfoGlow for Linux is the reference: what an NFO shows, the effects and the options must match it, the window itself
 follows the style of Windows 11. How that is checked: [CONFORMANCE.md](../CONFORMANCE.md).
@@ -58,7 +59,7 @@ Rust with egui; everything is in `src/`:
 | `encode.rs` | The MP4 file, by the encoders of Windows (Media Foundation) |
 | `save_video.rs` | The questions and the progress window for saving a video |
 | `music.rs` | The music player (rodio; tracker modules through xmrsplayer) and the beat for the pulse |
-| `i18n.rs` | Translations from `po/*.po` (the files of NfoGlow for Linux) |
+| `i18n.rs` | Translations from `po/*.po` (the files of NfoGlow for Linux), and the messages only for Windows |
 | `ui.rs` | The building blocks of the window: switches, rows, cards, sections, swatches, icons |
 | `sidebar.rs`, `settings.rs` | The effects sidebar and the settings window |
 | `about.rs` | The About window and its artwork |

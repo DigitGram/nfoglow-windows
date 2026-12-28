@@ -5,6 +5,7 @@
 //! nothing is recorded from the screen, so a slow computer only needs longer. encode.rs writes the file. Ported from
 //! clip.py of NfoGlow for Linux.
 use crate::encode::Encoder;
+use crate::i18n::{own, NO_SOUND};
 use crate::music::{self, Beat, Grid, Song};
 use crate::page::Page;
 use crate::{core, fx, post, App};
@@ -248,7 +249,7 @@ impl Track {
         let mut samples: Vec<f32> = even.take((most * rate as f32) as usize * 2 + 2).take_while(|_| !stop.load(Relaxed)).collect();
         samples.truncate(samples.len() / 2 * 2);
         if samples.is_empty() {
-            return Err("no sound".into());
+            return Err(own(NO_SOUND).into());
         }
         let rate = rate as usize;
         let intro = (music::INTRO * rate as f32) as usize;
@@ -494,7 +495,7 @@ mod tests {
         let order = Order { source: source("line"), size: [1280, 720], rows: 3., songs: vec![Song::File("missing.mp3".into()), Song::Builtin(0)], credit: "Music".into() };
         let (done, stop) = (AtomicU32::new(0), AtomicBool::new(false));
         let video = match make(order, &window, &done, &stop) {
-            Err(e) if e.contains("ffmpeg") || e.contains("Media Foundation") => return println!("{e}"),
+            Err(e) if e.contains("Media Feature Pack") => return println!("{e}"),
             video => video.unwrap(),
         };
         assert_eq!(done.load(Relaxed), 1000);

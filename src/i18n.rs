@@ -85,6 +85,26 @@ pub fn tr(message: &str) -> String {
     current.as_ref().and_then(|c| c.1.get(message)).cloned().unwrap_or_else(|| message.to_string())
 }
 
+pub const NO_ENCODER: usize = 0;
+pub const NO_SOUND: usize = 1;
+
+/// A message that NfoGlow for Linux does not have, so its .po files lack it.
+pub fn own(which: usize) -> &'static str {
+    const MESSAGES: [(&str, [&str; 2]); 10] = [
+        ("en", ["Windows is missing its video encoders. On Windows N, install the Media Feature Pack.", "no sound"]),
+        ("de", ["Windows fehlen die Video-Encoder. Installiere unter Windows N das Media Feature Pack.", "kein Ton"]),
+        ("es", ["A Windows le faltan los codificadores de vídeo. En Windows N, instala el Media Feature Pack.", "sin sonido"]),
+        ("fr", ["Les encodeurs vidéo de Windows sont absents. Sous Windows N, installez le Media Feature Pack.", "aucun son"]),
+        ("it", ["Mancano i codificatori video di Windows. Su Windows N, installa il Media Feature Pack.", "nessun suono"]),
+        ("ja", ["Windows の動画エンコーダーが見つかりません。Windows N では Media Feature Pack をインストールしてください。", "音声がありません"]),
+        ("pl", ["Brak koderów wideo systemu Windows. W systemie Windows N zainstaluj Media Feature Pack.", "brak dźwięku"]),
+        ("pt_BR", ["Faltam os codificadores de vídeo do Windows. No Windows N, instale o Media Feature Pack.", "sem som"]),
+        ("uk", ["У Windows бракує відеокодерів. У Windows N установіть Media Feature Pack.", "немає звуку"]),
+        ("zh_CN", ["Windows 缺少视频编码器。如果使用 Windows N，请安装 Media Feature Pack。", "没有声音"]),
+    ];
+    MESSAGES.iter().find(|m| m.0 == current()).unwrap_or(&MESSAGES[0]).1[which]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,6 +132,7 @@ mod tests {
         }
         // one test for the global: tests run side by side
         assert_eq!((set_language("de"), tr("Dark"), tr("no such message")), ("de", "Dunkel".to_string(), "no such message".to_string()));
+        assert_eq!(own(NO_SOUND), "kein Ton");
         assert_eq!((set_language("en"), tr("Dark")), ("en", "Dark".to_string()));
     }
 }

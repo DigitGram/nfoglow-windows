@@ -7,10 +7,12 @@ pub use windows_encoder::Encoder;
 #[cfg(windows)]
 mod windows_encoder {
     use crate::clip::FPS;
+    use crate::i18n::{own, NO_ENCODER};
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
     use windows::core::{s, w, Interface, Result, GUID, HRESULT, PCSTR, PCWSTR};
+    use windows::Win32::Foundation::E_NOTIMPL;
     use windows::Win32::Media::MediaFoundation::*;
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
     use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
@@ -35,9 +37,9 @@ mod windows_encoder {
 
     /// SAFETY: F is the type of the function `name`.
     unsafe fn function<F: Copy>(dll: PCWSTR, name: PCSTR) -> std::result::Result<F, String> {
-        let missing = "Media Foundation is missing. Windows N needs the Media Feature Pack.";
-        let library = LoadLibraryExW(dll, None, LOAD_LIBRARY_SEARCH_SYSTEM32).map_err(|_| missing)?;
-        let found = GetProcAddress(library, name).ok_or(missing)?;
+        let missing = || own(NO_ENCODER).to_string();
+        let library = LoadLibraryExW(dll, None, LOAD_LIBRARY_SEARCH_SYSTEM32).map_err(|_| missing())?;
+        let found = GetProcAddress(library, name).ok_or_else(missing)?;
         assert_eq!(size_of::<F>(), size_of_val(&found));
         Ok(std::mem::transmute_copy(&found))
     }
@@ -60,6 +62,11 @@ mod windows_encoder {
         }
     }
 
+    /// Without the Media Feature Pack, Windows N may have the functions, but they only answer E_NOTIMPL.
+    fn say(error: windows::core::Error) -> String {
+        if [MF_E_TOPO_CODEC_NOT_FOUND, E_NOTIMPL].contains(&error.code()) { own(NO_ENCODER).into() } else { error.to_string() }
+    }
+
     /// The object that a function of Media Foundation hands out.
     fn made<T: Interface>(create: impl FnOnce(*mut *mut c_void) -> HRESULT) -> Result<T> {
         let mut object = std::ptr::null_mut();
@@ -76,9 +83,9 @@ mod windows_encoder {
             let api = Api::load()?;
             // SAFETY: paired with the calls in drop
             unsafe {
-                CoInitializeEx(None, COINIT_MULTITHREADED).ok().map_err(|e| e.to_string())?;
+                CoInitializeEx(None, COINIT_MULTITHREADED).ok().map_err(say)?;
                 let session = Session(api);
-                (session.0.startup)(MF_VERSION, MFSTARTUP_FULL).ok().map_err(|e| e.to_string())?;
+                (session.0.startup)(MF_VERSION, MFSTARTUP_FULL).ok().map_err(say)?;
                 Ok(session)
             }
         }
@@ -124,7 +131,7 @@ mod windows_encoder {
         /// rate: of the sound, two channels; None: a silent video.
         pub fn new(path: &Path, size: [u32; 2], rate: Option<u32>) -> std::result::Result<Self, String> {
             let session = Session::start()?;
-            Self::open(session, path, size, rate).map_err(|e| e.to_string())
+            Self::open(session, path, size, rate).map_err(say)
         }
 
         fn open(session: Session, path: &Path, [w, h]: [u32; 2], rate: Option<u32>) -> Result<Self> {
@@ -166,7 +173,7 @@ mod windows_encoder {
             let at = |i: i64| i * SECOND / FPS as i64;
             let i = self.pictures;
             self.pictures += 1;
-            self.write(self.video, nv12, at(i), at(i + 1)).map_err(|e| e.to_string())
+            self.write(self.video, nv12, at(i), at(i + 1)).map_err(say)
         }
 
         /// The sound that goes on from the last call, left and right in turn.
@@ -175,7 +182,7 @@ mod windows_encoder {
             let (from, to) = (self.heard, self.heard + samples.len() as i64 / 2);
             self.heard = to;
             let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
-            self.write(stream, &bytes, from * SECOND / rate, to * SECOND / rate).map_err(|e| e.to_string())
+            self.write(stream, &bytes, from * SECOND / rate, to * SECOND / rate).map_err(say)
         }
 
         fn write(&self, stream: u32, data: &[u8], from: i64, to: i64) -> Result<()> {
@@ -197,7 +204,14 @@ mod windows_encoder {
 
         pub fn finish(self) -> std::result::Result<(), String> {
             // SAFETY: a plain call of a living object
-            unsafe { self.writer.Finalize() }.map_err(|e| e.to_string())
+            unsafe { self.writer.Finalize() }.map_err(say)
+        }
+    }
+
+    #[test]
+    fn missing_encoders_are_explained() {
+        for (code, explained) in [(E_NOTIMPL, true), (MF_E_TOPO_CODEC_NOT_FOUND, true), (MF_E_INVALIDMEDIATYPE, false)] {
+            assert_eq!(say(code.into()).contains("Media Feature Pack"), explained, "{code:?}");
         }
     }
 }
@@ -214,7 +228,7 @@ pub struct Encoder {
 impl Encoder {
     pub fn new(path: &std::path::Path, size: [u32; 2], rate: Option<u32>) -> Result<Self, String> {
         let input = format!("-f rawvideo -pix_fmt nv12 -s {}x{} -r {} -i - -c:v libx264 -preset veryfast -crf 19", size[0], size[1], crate::clip::FPS);
-        let video = Self::ffmpeg(&input, &path.with_extension("h264.mp4")).stdin(std::process::Stdio::piped()).spawn().map_err(|e| format!("ffmpeg: {e}"))?;
+        let video = Self::ffmpeg(&input, &path.with_extension("h264.mp4")).stdin(std::process::Stdio::piped()).spawn().map_err(|_| crate::i18n::own(crate::i18n::NO_ENCODER))?;
         let sound = rate.map(|rate| std::fs::File::create(path.with_extension("pcm")).map(|f| (f, rate))).transpose().map_err(|e| e.to_string())?;
         Ok(Encoder { video, sound, path: path.to_path_buf() })
     }
