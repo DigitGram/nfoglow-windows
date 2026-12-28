@@ -34,6 +34,11 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "The tag is $GITHUB_REF_NAME, Cargo.toml says $version"; exit 1; }
 
+      # Windows Server may come without the video encoders that every Windows 10 and 11 has; without them a test is skipped
+      - name: Video encoders
+        continue-on-error: true
+        run: Install-WindowsFeature Server-Media-Foundation
+
       - name: Test
         run: cargo test --locked -- --show-output # a test that has to skip something says so
 
