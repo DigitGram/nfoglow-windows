@@ -1003,7 +1003,10 @@ impl App {
         if moved || show {
             self.pointer_moved = now;
         }
-        ctx.request_repaint_after_secs((self.pointer_moved + 2. - now).max(0.1) as f32);
+        let rest = self.pointer_moved + 2. - now;
+        if rest > 0. {
+            ctx.request_repaint_after_secs(rest as f32); // to hide the pointer then
+        }
     }
 
     // ------------------------------------------------------------ the parts of the window
@@ -2063,6 +2066,23 @@ mod tests {
         assert_eq!(set(&mut app, false, 1900., true), None);
         assert_eq!(set(&mut app, true, 800. + SIDEBAR, false), None);
         assert_eq!(set(&mut app, false, 800. + SIDEBAR, false), Some(800.));
+    }
+
+    #[test]
+    fn full_screen_rests_once_the_pointer_is_hidden() {
+        let (ctx, mut app) = app_with("one line");
+        app.full = true;
+        app.pointer_moved = 1.;
+        let mut wait = |time| {
+            let mut out = None;
+            for i in 0..3 { // egui itself asks for a few frames at first
+                let input = egui::RawInput { time: Some(time + i as f64 / 100.), ..Default::default() };
+                out = Some(ctx.run_ui(input, |ui| app.top_bar(ui)));
+            }
+            out.unwrap().viewport_output[&egui::ViewportId::ROOT].repaint_delay.as_secs_f64()
+        };
+        assert!((0.1..1.).contains(&wait(2.)));
+        assert!(wait(3.1) > 1e6);
     }
 
     #[test]
