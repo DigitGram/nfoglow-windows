@@ -635,7 +635,7 @@ const REPO: &str = "https://github.com/DigitGram/nfoglow-windows";
 
 /// What's New: the notes of this version, in English only like the release notes. A test checks that they are of the
 /// version in Cargo.toml: write them anew for every release.
-const NOTES: (&str, &str) = ("1.4.0", "Sit back and watch: NfoGlow now has a full screen mode, can scroll by itself and can save an NFO as a video.\n\nFull screen (F11) shows nothing but the NFO. Move the pointer to the top edge or press F10 to reach the menu.\n\nAuto-scroll (F8) lets the NFO roll by like film credits, from the current position and at three speeds.\n\nSave as video, in the export menu, makes an MP4 of the NFO with its look, its opening effect and music.");
+const NOTES: (&str, &str) = ("1.4.1", "NfoGlow now also starts on PCs without the Visual C++ runtime. Before, Windows reported that VCRUNTIME140.dll was not found.\n\nNew in 1.4: NfoGlow has a full screen mode, can scroll by itself and can save an NFO as a video.\n\nFull screen (F11) shows nothing but the NFO. Move the pointer to the top edge or press F10 to reach the menu.\n\nAuto-scroll (F8) lets the NFO roll by like film credits, from the current position and at three speeds.\n\nSave as video, in the export menu, makes an MP4 of the NFO with its look, its opening effect and music.");
 
 /// The words of the About window that NfoGlow for Linux takes from libadwaita (so its .po files lack them): Details,
 /// Credits, Legal, Acknowledgements, Website, Report an Issue, Developer, What's New, Support Questions,
