@@ -32,6 +32,9 @@ gcc-mingw-w64-x86-64 and nsis):
     cargo build --release --target x86_64-pc-windows-gnu
     makensis -DVERSION=1.4.0 -DEXE=../target/x86_64-pc-windows-gnu/release/nfoglow.exe installer/nfoglow.nsi
 
+With the MSVC toolchain the C runtime is linked into the program (`.cargo/config.toml`), so it runs without the Visual C++
+Redistributable.
+
 The release also carries the portable program: `nfoglow.exe` of the release build, as `NfoGlow-Portable-<version>.exe`
 (the workflow copies it).
 
