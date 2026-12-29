@@ -50,7 +50,8 @@ jobs:
         run: |
           exe=target/release/nfoglow.exe
           test -s $exe
-          if grep -aoiE '(vcruntime|msvcp|concrt|vccorlib|vcomp|vcamp|mfc)[0-9][0-9a-z_]*\.dll' $exe; then
+          # a zero byte ends the name of a DLL the program needs, but not one that a text only mentions
+          if tr '\0' '\n' < $exe | grep -aoiE '(vcruntime|msvcp|concrt|vccorlib|vcomp|vcamp|mfc)[0-9][0-9a-z_]*\.dll$'; then
             echo "nfoglow.exe needs these DLLs, which are missing on some PCs; see .cargo/config.toml"
             exit 1
           fi
