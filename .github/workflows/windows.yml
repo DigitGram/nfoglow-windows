@@ -48,8 +48,10 @@ jobs:
       - name: The program needs no Visual C++ runtime
         shell: bash
         run: |
-          if grep -aoiE '(vcruntime|msvcp)[0-9_]+\.dll' target/release/nfoglow.exe; then
-            echo "nfoglow.exe would not start on a Windows without these files, see .cargo/config.toml"
+          exe=target/release/nfoglow.exe
+          test -s $exe
+          if grep -aoiE '(vcruntime|msvcp|concrt|vccorlib|vcomp|vcamp|mfc)[0-9][0-9a-z_]*\.dll' $exe; then
+            echo "nfoglow.exe needs these DLLs, which are missing on some PCs; see .cargo/config.toml"
             exit 1
           fi
 
